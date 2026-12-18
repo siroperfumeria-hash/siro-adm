@@ -1,0 +1,298 @@
+================================================================================
+PROMPT MAESTRO DE CORRECCIÓN Y MEJORA — SIGMA ERP (FASE 2: RÉGIMEN GENERAL)
+PARA: Google AI Studio / Asistente de Ingeniería de Software
+================================================================================
+
+CONTEXTO Y OBJETIVO
+-------------------
+Vas a corregir, completar y dejar listo para producción el perfil `REGIMEN_GENERAL`
+de este proyecto SIGMA ERP conforme a la legislación vigente de Nicaragua
+(Ley N.° 822 LCT, Ley N.° 987, Ley N.° 1279 de 2026, Decreto 01-2013, Ley N.° 562,
+Decreto 06-2019 INSS y Planes de Arbitrios), resolviendo los 11 hallazgos de la
+auditoría técnica e implementando una arquitectura estricta de **mapeo dinámico
+de cuentas contables desde Parámetros Generales (cero cuentas precargadas por
+defecto)**.
+
+================================================================================
+REGLAS INQUEBRANTABLES (LEER ANTES DE TOCAR UNA SOLA LÍNEA DE CÓDIGO)
+================================================================================
+1. PROHIBICIÓN ABSOLUTA DE MODIFICAR `CUOTA_FIJA`:
+   - El módulo de `CUOTA_FIJA` ya fue auditado y certificado al 100%.
+   - NO modifiques `src/components/TributosCuotaFijaView.tsx`.
+   - NO alteres ningún bloque condicional `if (regimen === 'CUOTA_FIJA')` ni
+     `isRegimenSimplificado()` que ya funciona.
+   - `src/tests/cuotaFija.test.ts` debe seguir pasando al 100% sin cambios ni
+     regresiones.
+
+2. CERO CUENTAS CONTABLES PRECARGADAS NI ASOCIADAS POR DEFECTO (REGLA DE ORO):
+   - NO quiero códigos de cuentas contables quemados ("hardcoded") ni asociados
+     por defecto en `DEFAULT_FISCAL_CONFIG`, `accountingEngine.ts` ni
+     `taxCalculationEngine.ts` para los asientos automáticos de `REGIMEN_GENERAL`.
+   - Todas las asociaciones de cuentas contables para cada módulo se configuran
+     exclusivamente en **Parámetros Generales** (`ParametrosGeneralesView.tsx`),
+     seleccionando las cuentas del Plan de Cuentas activo de la empresa.
+   - Si el usuario intenta ejecutar un asiento automático en `REGIMEN_GENERAL`
+     sin haber asociado previamente la cuenta requerida en Parámetros Generales,
+     el motor debe **bloquear limpiamente la operación** y retornar un mensaje
+     claro indicando qué cuenta falta asociar y en qué sección de Parámetros
+     Generales configurarla.
+   - *Nota para pruebas unitarias:* En los archivos de test (`accounting.test.ts`,
+     `taxCalculation.test.ts`, etc.), inyecta el objeto de mapeo de cuentas en
+     el setup de cada prueba para que los tests validen el motor sin depender de
+     cuentas precargadas en producción.
+
+3. NO ROMPAS NADA QUE YA FUNCIONE:
+   - Conserva retrocompatibilidad en firmas de funciones (agrega nuevos
+     parámetros como opcionales).
+   - Mantén partida doble estricta (`Debe === Haber`) en todos los asientos.
+   - Al finalizar, `tsc --noEmit` y TODA la suite de pruebas deben pasar en verde.
+
+================================================================================
+FASE A — ARQUITECTURA DE MAPEO DINÁMICO EN PARÁMETROS GENERALES (ERROR 1)
+================================================================================
+
+TAREA 1: Eliminar cuentas precargadas/colisionadas y centralizar mapeo por módulo
+Archivos: `src/lib/fiscalConfig.ts`, `src/services/taxCalculationEngine.ts`,
+          `src/services/accountingEngine.ts`, `src/components/ParametrosGeneralesView.tsx`
+Acción requerida:
+1) En `src/lib/fiscalConfig.ts`:
+   - Limpia TODOS los códigos heredados/incorrectos de `DEFAULT_FISCAL_CONFIG`
+     (líneas ~166-195) y `normalizeFiscalConfig` (líneas ~325-355).
+   - Deja TODOS los campos de cuentas contables de `REGIMEN_GENERAL` vacíos
+     (`''`) por defecto (sin precargar ni forzar códigos como `'2104-01-0002'`,
+     `'1104-01-0002'`, `'6101-03'`, `'2105-01-0007'`, etc.).
+   - Asegúrate de incluir en la interfaz de configuración fiscal el catálogo
+     completo de claves de mapeo necesarias para `REGIMEN_GENERAL`, agrupadas
+     por módulo:
+     * **Módulo Ventas / IVA Débito:** `cuentaIvaDebito`, `cuentaIvaPorPagar`,
+       `cuentaIvaSaldoFavor`
+     * **Módulo Compras / IVA Crédito:** `cuentaIvaCredito`
+     * **Módulo Retenciones Emitidas (CxP / Gastos):**
+       `cuentaRetencionIrCompras2`, `cuentaRetencionIrPrimarios3`,
+       `cuentaRetencionIrHonorarios10`, `cuentaRetencionIrNoResidentes`,
+       `cuentaRetencionImiPorPagar`
+     * **Módulo Retenciones Recibidas y Anticipos (CxC / DGI):**
+       `cuentaAnticipoIrActivo`, `cuentaAnticipoIrPorPagar`,
+       `cuentaRetencionIrAFavor`, `cuentaRetencionImiAFavor`
+     * **Módulo Impuestos Municipales (Alcaldía):**
+       `cuentaImiGasto`, `cuentaImiPorPagar`
+     * **Módulo Cierre Fiscal Anual (IR):**
+       `cuentaGastoIrCorriente`, `cuentaIrAnualPorPagar`,
+       `cuentaSaldoFavorIrDgi`, `prefijoGastosNoDeducibles` (o lista de cuentas
+       no deducibles configurables)
+     * **Módulo Planilla / Seguridad Social:**
+       `cuentaInssLaboralPorPagar`, `cuentaInssPatronalPorPagar`,
+       `cuentaInatecPorPagar`, `cuentaIrLaboralPorPagar`
+   - Crea una función utilitaria `resolveCuentaModulo(config, clave, etiquetaLegible)`
+     que retorne el código configurado si existe y es no vacío, o lance/retorne
+     un error estructurado:
+     `"Cuenta contable no asociada: configure '${etiquetaLegible}' en Parámetros Generales -> Mapeo Contable de Módulos antes de contabilizar."`
+
+2) En `src/services/taxCalculationEngine.ts` (líneas ~1073, 1131, 1152, 1214,
+   1300, 1321) y `src/services/accountingEngine.ts` (rama `REGIMEN_GENERAL`):
+   - Reemplaza cualquier código hardcodeado de cuentas tributarias de Régimen
+     General por llamadas a `resolveCuentaModulo(...)` leyendo la configuración
+     activa de Parámetros Generales.
+   - Si falta alguna cuenta requerida para generar un asiento automático en
+     `REGIMEN_GENERAL`, retorna `{ success: false, error: '...' }` con el mensaje
+     exacto de qué cuenta falta asociar (sin crear asientos rotos ni con códigos
+     inventados).
+
+3) En `src/components/ParametrosGeneralesView.tsx`:
+   - Agrega o actualiza la sección **Mapeo Contable por Módulo (Asientos Automáticos)**
+     mostrando todos los campos anteriores agrupados por módulo (Ventas/IVA,
+     Compras/Retenciones, Impuestos Municipales, Cierre Anual IR, Planilla).
+   - Cada campo debe ser un selector desplegable (con búsqueda) alimentado
+     dinámicamente desde el Plan de Cuentas actual de la empresa (solo cuentas
+     de detalle/movimiento).
+   - Muestra un indicador visual de estado (ej. "X de Y cuentas asociadas") y
+     una alerta clara si faltan cuentas por asociar en `REGIMEN_GENERAL`.
+   - NO pre-rellenes automáticamente las cuentas al inicializar una empresa nueva;
+     el usuario las asocia explícitamente desde esta pantalla.
+
+================================================================================
+FASE B — PRECISIÓN FISCAL Y MATEMÁTICA DE RÉGIMEN GENERAL (ERRORES 2, 3, 4, 5, 6, 10, 11)
+================================================================================
+
+TAREA 2 (Error 2): Corregir base imponible de PMD e IMI y tasa PMD por defecto
+Archivo: `src/lib/fiscalConfig.ts` (líneas ~171, 225, 654, 657, 803-804)
+Acción requerida:
+- En `REGIMEN_GENERAL`, cambia la tasa por defecto de Anticipo IR / PMD a
+  `0.01` (1% para Demás Contribuyentes < C$ 60M anuales), manteniéndola
+  configurable según categoría: `0.01` (1% Demás), `0.02` (2% PRICO: C$ 60M–160M),
+  `0.03` (3% GRACO: >= C$ 160M) conforme a Ley N.° 987.
+- Calcula `totalIngresosBrutos = r2(baseImponibleVentas + ventasExentas)` y usa
+  `totalIngresosBrutos` (NO solo `baseImponibleVentas`) como base imponible para
+  `anticipoIr` (PMD) y para `imiAlcaldia` (1%).
+- En `generateFiscalCSV` (rama `REGIMEN_GENERAL`), imprime dinámicamente el
+  porcentaje real configurado (`1%`, `2%` o `3%`) y muestra `totalIngresosBrutos`
+  como base imponible de Anticipo IR e IMI.
+
+TAREA 3 (Error 3): Corregir pérdida de saldos a favor arrastrados de meses anteriores
+Archivo: `src/services/taxCalculationEngine.ts` (líneas ~1052-1057, 1110-1115, 1193-1198)
+Acción requerida:
+- En los tres bloques de liquidación de `REGIMEN_GENERAL` (IVA, Anticipo IR/PMD
+  e IMI Municipal), corrige el cálculo de `saldoFavorResultante` para que jamás
+  se borre el excedente no consumido del saldo a favor del mes anterior:
+  ```ts
+  const saldoAnteriorAplicado = r2(Math.min(impuestoAntesDeSaldoAnterior, saldoAnterior));
+  const saldoAnteriorNoConsumido = r2(Math.max(0, saldoAnterior - saldoAnteriorAplicado));
+  const netoAPagar = r2(Math.max(0, impuestoAntesDeSaldoAnterior - saldoAnteriorAplicado));
+  const saldoFavorResultante = r2(excedenteDelMes + saldoAnteriorNoConsumido);
+  ```
+
+TAREA 4 (Error 4): Completar Cierre Fiscal Anual e IR Anual (`generarAsientoCierreEjercicio`)
+Archivo: `src/services/accountingEngine.ts` (líneas ~5525-5596)
+Acción requerida (SOLO en la rama `REGIMEN_GENERAL`):
+1) **Conciliación Fiscal (Art. 43 LCT):** Suma el saldo acumulado de las cuentas
+   de Gastos No Deducibles configuradas en Parámetros Generales al
+   `resultadoAntesIR` para determinar la `rentaNetaImponible`.
+2) **Tarifa Progresiva vs. 30% Plano (Art. 52 LCT):**
+   - Si `totalIngresosBrutosAnuales <= 12_000_000`: aplica la tabla progresiva
+     oficial sobre la `rentaNetaImponible`:
+     * Hasta C$ 100,000.00 -> 10%
+     * De C$ 100,000.01 a C$ 200,000.00 -> 15%
+     * De C$ 200,000.01 a C$ 350,000.00 -> 20%
+     * De C$ 350,000.01 a C$ 500,000.00 -> 25%
+     * Más de C$ 500,000.00 -> 30%
+     *(Nota: En Nicaragua, Art. 52 LCT establece tarifa sobre la renta neta por
+     estrato de renta neta cuando ingresos <= C$ 12M; aplica el porcentaje del
+     tramo correspondiente según LCT).*
+   - Si `totalIngresosBrutosAnuales > 12_000_000`: aplica **30% plano**.
+3) **PMD Anual real (Ley 987):** Calcula `pmdAnual = totalIngresosBrutosAnuales * tasaPmdConfigurada`
+   (`1%`, `2%` o `3%`, NO `0.01` fijo). Determina `irCausado = Math.max(irSobreRentaNeta, pmdAnual)`.
+4) **Acreditación de Anticipos y Retenciones del año:** Lee los saldos contables
+   acumulados en las cuentas mapeadas en Parámetros Generales para
+   `cuentaAnticipoIrActivo` y `cuentaRetencionIrAFavor`, y genera el asiento de
+   cierre usando `resolveCuentaModulo`:
+   - DEBE `cuentaGastoIrCorriente`: `irCausado`
+   - HABER `cuentaAnticipoIrActivo`: monto acreditado (hasta cubrir `irCausado` o saldo disponible)
+   - HABER `cuentaRetencionIrAFavor`: monto acreditado (si aplica)
+   - Si `irCausado > totalAcreditado`: HABER `cuentaIrAnualPorPagar` por la diferencia neta.
+   - Si `totalAcreditado > irCausado`: DEBE `cuentaSaldoFavorIrDgi` por el saldo a favor neto (o dejar el excedente vivo en las cuentas de activo acreditables).
+
+TAREA 5 (Error 5): Prorrateo de IVA a 4 decimales (Art. 121 LCT)
+Archivos: `src/lib/fiscalConfig.ts` (líneas ~660, 679-682) y
+          `src/services/taxCalculationEngine.ts` (líneas ~820-828)
+Acción requerida:
+- Calcula `factorProrrateoIva` con **4 decimales**:
+  `totalVentas > 0 ? Number((ventasGravadas / totalVentas).toFixed(4)) : 1`.
+- Corrige la cita legal en comentarios/mensajes de `Art. 114` a **Art. 121 Ley N.° 822**.
+- En `fiscalConfig.ts`, calcula `ivaComprasAcreditable = r2(ivaCompras * factorProrrateoIva)`
+  ANTES de calcular `netoIva`, y define `netoIva = r2(ivaVentas - ivaComprasAcreditable)`.
+
+TAREA 6 (Error 6): Corregir Notas de Crédito sobre ventas exentas
+Archivo: `src/services/taxCalculationEngine.ts` (líneas ~793-806)
+Acción requerida:
+- Reemplaza `const tax = Number(nc.taxTotal || (sub * 0.15));` por:
+  `const tax = nc.taxTotal !== undefined && nc.taxTotal !== null ? Number(nc.taxTotal) : 0;`
+- Si `tax === 0`: resta `sub` de `ventasExentasIva` (NO de `ventasGravadasIva`).
+- Si `tax > 0`: resta `sub` de `ventasGravadasIva` y `tax` de `debitoFiscalIva`.
+
+TAREA 7 (Error 10): Clasificación exacta en facturas mixtas (gravadas + exentas)
+Archivos: `src/services/taxCalculationEngine.ts` (líneas ~721-737) y
+          `src/lib/fiscalConfig.ts` (líneas ~431-440)
+Acción requerida:
+- Al recorrer ventas en `REGIMEN_GENERAL`: si `v.items` tiene elementos, recorre
+  línea por línea sumando el importe de cada ítem con impuesto (`taxRate > 0` o
+  `tax > 0`) a `ventasGravadasIva`, y cada ítem exento (`taxRate === 0` o
+  `taxType === 'exento'`) a `ventasExentasIva`. Usa el encabezado solo como
+  fallback cuando `v.items` no exista o esté vacío.
+
+TAREA 8 (Error 11): Filtrar retenciones anuladas y de proveedores en `fiscalConfig.ts` (RG)
+Archivo: `src/lib/fiscalConfig.ts` (líneas ~667-677)
+Acción requerida:
+- En el bloque `REGIMEN_GENERAL` de `calculateFiscalObligations`, aplica el
+  mismo filtro estricto que ya usa `CUOTA_FIJA`: descarta retenciones con
+  `estado === 'anulada'` y excluye retenciones emitidas a proveedores
+  (`tipoRetencion === 'EMITIDA_A_PROVEEDOR'` o con `compraId` sin `facturaId`/`clienteId`),
+  para que solo se acrediten contra el Anticipo IR las retenciones sufridas en ventas.
+
+================================================================================
+FASE C — GASTOS, GRACOS / 3% Y CONEXIÓN DE `TributosView.tsx` (ERRORES 7, 8, 9)
+================================================================================
+
+TAREA 9 (Error 7): Consolidar retenciones de Gastos Operativos en `taxCalculationEngine.ts`
+Archivo: `src/services/taxCalculationEngine.ts` (líneas ~841-878)
+Acción requerida:
+- Agrega el parámetro opcional `gastos?: Gasto[]` a `calcularBorradorLiquidacion`.
+- En `REGIMEN_GENERAL`, recorre los gastos válidos del período y consolida sus
+  retenciones emitidas (Honorarios 10%, Servicios 2%, IMI 1%, etc.) evitando
+  duplicar aquellas que ya estén registradas en el arreglo `retenciones`.
+- Desglosa en el resultado las retenciones practicadas por concepto (`2%`, `3%`,
+  `10% Honorarios`, `No Residentes` e `IMI 1%`).
+
+TAREA 10 (Error 8): Control de categoría fiscal (GRACO) y alícuota 3% en Proveedores/Compras
+Archivos: `src/types.ts`, `src/components/SuppliersView.tsx`, `src/components/PurchasesView.tsx`
+Acción requerida:
+- Agrega campos opcionales al tipo `Supplier`:
+  * `categoriaFiscal?: 'DEMAS' | 'PRICO' | 'GRACO' | 'CUOTA_FIJA'`
+  * `constanciaNoRetencionNumero?: string`
+  * `constanciaNoRetencionVencimiento?: string`
+- En `SuppliersView.tsx`, permite capturar esos campos con una nota aclaratoria
+  de cumplimiento: *"Solo los Grandes Contribuyentes (GRACO) con Constancia de
+  No Retención vigente están exentos de retención IR del 2%. Los PRICOS SÍ están
+  sujetos a retención."*
+- En `PurchasesView.tsx` (rama `REGIMEN_GENERAL`):
+  * Si el proveedor es `GRACO` con `constanciaNoRetencionNumero` y fecha vigente
+    (>= fecha de compra), sugiere automáticamente retención IR `0%` mostrando el
+    número de constancia. Si es `PRICO`, `DEMAS` o `CUOTA_FIJA`, mantiene la
+    retención obligatoria.
+  * Habilita selector de alícuota IR en compras con las opciones vigentes del
+    Art. 44 RLCT: **2%** (Bienes y servicios generales), **3%** (Bienes primarios
+    y agropecuarios), **10%** (Servicios profesionales persona natural) y **0%**
+    (GRACO con constancia / Exento).
+
+TAREA 11 (Error 9): Conectar `TributosView.tsx` (RG) a asientos y calendario Día 5 / Día 15
+Archivo: `src/components/TributosView.tsx` (SOLO rama `REGIMEN_GENERAL`, NO tocar
+         la bifurcación que renderiza `TributosCuotaFijaView`)
+Acción requerida:
+- Agrega en la vista de `REGIMEN_GENERAL` un panel de **Calendario Legal DGI y Alcaldía**
+  dinámico según la categoría fiscal configurada:
+  * **Día 5 calendario:** Presentación de DMI (VET), pago de TODAS las
+    retenciones DGI (2%, 3%, 10%, IR Laboral) y pago de IVA (si es `PRICO` o `GRACO`).
+  * **Día 10 calendario:** Retenciones Municipales (solo Managua).
+  * **Día 15 calendario:** Pago de IVA (si es `DEMAS` < C$ 60M), pago de
+    Anticipo IR/PMD (1%/2%/3%), declaración y pago de IMI (1%) y Retenciones
+    Municipales (resto del país).
+  * **Día 17–19 calendario:** Planilla INSS e INATEC.
+- Conecta botones funcionales de contabilización directa (usando las cuentas
+  asociadas en Parámetros Generales y mostrando alerta con enlace/guía a
+  Parámetros Generales si falta asociar alguna cuenta):
+  1) "Liquidar IVA Mensual" -> llama a `accountingEngine.liquidarIvaMensual(...)`.
+  2) "Provisionar Anticipo IR (PMD) e IMI" -> genera asiento usando cuentas
+     mapeadas en Parámetros Generales.
+  3) "Registrar Pago de Impuestos DGI / Alcaldía" -> descarga los pasivos
+     mapeados contra Caja/Bancos.
+
+================================================================================
+FASE D — VALIDACIÓN Y PRUEBAS AUTOMATIZADAS (OBLIGATORIO)
+================================================================================
+Actualiza `src/tests/taxCalculation.test.ts` y `src/tests/accounting.test.ts`
+(inyectando explícitamente el mapeo de cuentas en el setup de los tests) para
+cubrir:
+1. Bloqueo controlado cuando falta asociar una cuenta contable en Parámetros
+   Generales (verificando que `DEFAULT_FISCAL_CONFIG` no trae cuentas
+   precargadas en `REGIMEN_GENERAL` y que el motor retorna error descriptivo).
+2. Cálculo de Anticipo IR (1%, 2%, 3%) e IMI (1%) incluyendo ventas exentas
+   dentro de los ingresos brutos totales.
+3. Arrastre exacto de saldos a favor de meses anteriores cuando el saldo previo
+   supera el impuesto causado del mes (IVA, IR e IMI).
+4. Prorrateo de IVA a 4 decimales (Art. 121 LCT) y facturas mixtas (ítems
+   gravados + exentos).
+5. Nota de Crédito sobre venta exenta sin generar IVA ficticio del 15%.
+6. Cierre anual IR (`generarAsientoCierreEjercicio`) sumando gastos no
+   deducibles, aplicando tarifa progresiva <= C$ 12M vs. 30% > C$ 12M,
+   comparando contra PMD (1%/2%/3%) y acreditando anticipos y retenciones.
+7. Consolidación de retenciones de gastos (10% honorarios / 2% servicios) y
+   exoneración del 2% solo para proveedor `GRACO` con constancia vigente (no `PRICO`).
+
+VERIFICACIÓN FINAL OBLIGATORIA:
+1. Ejecuta `tsc --noEmit` -> 0 errores.
+2. Ejecuta TODA la suite de pruebas del proyecto y confirma:
+   - `src/tests/cuotaFija.test.ts` -> 100% EN VERDE (cero regresiones).
+   - `src/tests/accounting.test.ts`, `src/tests/taxCalculation.test.ts`,
+     `src/tests/payroll.test.ts`, `src/tests/inventoryCosting.test.ts` -> 100% EN VERDE.
+================================================================================
+FIN DE LAS INDICACIONES
+================================================================================

@@ -1,0 +1,29 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // POLÍTICA ZERO-TRUST — DENEGACIÓN TOTAL DESDE EL CLIENTE (FASE 1)
+    // =========================================================================
+    // Todo acceso directo a Firestore desde el navegador o clientes externos
+    // queda DENEGADO de forma permanente.
+    // Toda lectura, escritura y sincronización se realiza exclusivamente desde
+    // el backend autenticado (server.ts) mediante Firebase Admin SDK.
+    // Las colecciones de auditoría (logsAuditoria y auditoria) son append-only
+    // y solo accesibles desde el servidor (Admin SDK).
+    // =========================================================================
+
+    match /logsAuditoria/{logId} {
+      // Append-only y solo desde el servidor (Admin SDK): denegar toda operación cliente
+      allow read, create, update, delete: if false;
+    }
+
+    match /auditoria/{logId} {
+      // Append-only y solo desde el servidor (Admin SDK): denegar toda operación cliente
+      allow read, create, update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

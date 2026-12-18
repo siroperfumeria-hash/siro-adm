@@ -1,0 +1,39 @@
+================================================================================
+CORRECCIÓN PUNTUAL — SIGMA ERP (MÓDULO CUOTA FIJA)
+PARA: Google AI Studio
+================================================================================
+
+REGLAS ESTRICTAS:
+1. Modifica ÚNICAMENTE el archivo indicado abajo (`src/components/TributosCuotaFijaView.tsx`).
+2. NO modifiques ningún otro archivo, componente, servicio ni prueba existente.
+3. NO toques bajo ningún concepto la lógica de `REGIMEN_GENERAL`.
+
+PROBLEMA DETECTADO EN AUDITORÍA:
+En `src/components/TributosCuotaFijaView.tsx`, línea 53, la función que obtiene
+el saldo contable del inventario para evaluar el semáforo de tope legal de
+Cuota Fija (C$ 500,000.00, Art. 251 Ley N.° 822) está leyendo la cuenta
+`1104-01`, la cual en `src/lib/catalogoCuentas.ts` corresponde a "Préstamos y
+Anticipos a Empleados" y NO a Inventarios.
+
+Código actual incorrecto (línea 53):
+```ts
+const ledgerInv = accountingEngine.getCuentaSaldo('1104-01');
+```
+
+CORRECCIÓN EXACTA REQUERIDA:
+En `src/components/TributosCuotaFijaView.tsx`, línea 53, reemplaza `'1104-01'`
+por `'1105-01'` (Inventario de Mercadería para la Venta en `catalogoCuentas.ts`,
+o `'1105'` si `getCuentaSaldo` consolida la cuenta mayor de inventarios):
+
+```ts
+const ledgerInv = accountingEngine.getCuentaSaldo('1105-01');
+```
+
+VERIFICACIÓN FINAL:
+1. Confirma que `TributosCuotaFijaView.tsx` es el único archivo modificado.
+2. Verifica que `tsc --noEmit` compila sin errores.
+3. Ejecuta las pruebas (`src/tests/cuotaFija.test.ts` y la suite principal) y
+   confirma que todas pasan sin regresiones.
+================================================================================
+FIN DE LA INSTRUCCIÓN
+================================================================================

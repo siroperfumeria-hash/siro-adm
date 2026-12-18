@@ -1,0 +1,48 @@
+================================================================================
+PASO FINAL DE COMPILACIÓN Y VERIFICACIÓN — SIGMA ERP (PRE-PRODUCCIÓN)
+PARA: Google AI Studio
+================================================================================
+
+ESTADO ACTUAL DE AUDITORÍA:
+- Módulo `CUOTA_FIJA`: 100% APROBADO (sin errores pendientes).
+- Módulo `REGIMEN_GENERAL` y Mapeo Dinámico en Parámetros Generales: 100% APROBADO
+  (sin errores de código pendientes).
+
+REGLAS ESTRICTAS:
+1. NO modifiques ninguna lógica de negocio, cálculo fiscal, asiento contable ni
+   componente de interfaz en `src/`.
+2. NO toques `CUOTA_FIJA` ni `REGIMEN_GENERAL` (ambos ya pasaron auditoría).
+3. NO agregues cuentas contables precargadas ni valores por defecto en
+   `DEFAULT_FISCAL_CONFIG`.
+
+ÚNICA ACCIÓN REQUERIDA ANTES DE PRODUCCIÓN:
+En la versión actual (`contable (8).zip`), los archivos fuente actualizados de la
+Fase 2 (`src/lib/fiscalConfig.ts`, `src/services/taxCalculationEngine.ts` y
+`src/services/accountingEngine.ts`) ya están correctos, pero el bundle compilado
+del servidor (`api/index.js`) todavía conserva la compilación de la versión 7.
+
+EJECUTA LOS SIGUIENTES PASOS EN ORDEN:
+1. Revisa los scripts en `package.json` y ejecuta la compilación completa del
+   proyecto y del bundle del servidor para regenerar `api/index.js` con todos
+   los cambios de la Fase 2 (ej. `npm run build` y el script de build de API /
+   esbuild que genera `api/index.js`).
+2. Ejecuta la verificación de tipos TypeScript:
+   - `npx tsc --noEmit` -> debe finalizar con 0 errores.
+3. Ejecuta la suite completa de pruebas automatizadas del proyecto:
+   - `src/tests/cuotaFija.test.ts` -> confirmar 100% en verde.
+   - `src/tests/taxCalculation.test.ts` -> confirmar 100% en verde.
+   - `src/tests/accounting.test.ts` -> confirmar 100% en verde.
+   - `src/tests/payroll.test.ts` -> confirmar 100% en verde.
+   - `src/tests/inventoryCosting.test.ts` -> confirmar 100% en verde.
+4. Si alguna prueba o el build falla por un detalle de compilación/importación,
+   corrige ÚNICAMENTE ese detalle técnico sin alterar las reglas contables ni
+   fiscales aprobadas, y vuelve a ejecutar los pasos 1 al 3 hasta obtener 100%
+   en verde.
+
+REPORTE DE SALIDA ESPERADO:
+- Confirmación de que `api/index.js` fue recompilado y actualizado.
+- Resultado de `tsc --noEmit` (0 errores).
+- Resumen con el conteo de pruebas pasadas/totales por archivo de test.
+================================================================================
+FIN DE LAS INDICACIONES
+================================================================================

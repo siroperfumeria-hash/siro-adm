@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix CUOTA FIJA",
+  "description": "Sistema moderno de punto de venta (POS) y control de inventario. Interfaz de tres paneles optimizada para ventas rápidas, gestión de stock e historial de facturació.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,356 @@
+Cuenta	Nivel	Nombre de la Cuenta	Naturaleza	Tipo de Cuenta	Acepta Datos	Usa Centro Costos	Usa Relacionados	Moneda	Mant. Valor	Es Cta. Bancaria	Nombre del Banco	Referencia NIIF / Fiscal	Activa
+1	1 - Clase	ACTIVO	Deudora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 2-4	1
+11	2 - Grupo	ACTIVO CORRIENTE	Deudora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 4	1
+1101	3 - Cuenta Mayor	Efectivo y Equivalentes de Efectivo	Deudora	1	0	0	0	NIO	0	0		Secc. 7	1
+1101-01	4 - Subcuenta	Efectivo Moneda Nacional (C$)	Deudora	1	0	0	0	NIO	0	0		Secc. 7	1
+1101-01-0001	5 - Auxiliar 1	Caja General Moneda Nacional	Deudora	1	1	0	0	NIO	0	0		Secc. 7	1
+1101-01-0002	5 - Auxiliar 1	Caja Chica Moneda Nacional	Deudora	1	1	0	0	NIO	0	0		Secc. 7	1
+1101-01-0003	5 - Auxiliar 1	Bancos Moneda Nacional (C$)	Deudora	1	0	0	0	NIO	0	0		Secc. 7	1
+1101-01-0003-01	6 - Auxiliar 2	BAC Credomatic - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	BAC	Secc. 7	1
+1101-01-0003-02	6 - Auxiliar 2	BANPRO - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	BANPRO	Secc. 7	1
+1101-01-0003-03	6 - Auxiliar 2	LAFISE Bancentro - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	LAFISE	Secc. 7	1
+1101-01-0003-04	6 - Auxiliar 2	BDF - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	BDF	Secc. 7	1
+1101-01-0003-05	6 - Auxiliar 2	Banco Ficohsa - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	FICOHSA	Secc. 7	1
+1101-01-0003-06	6 - Auxiliar 2	Banco Avanz - Cta. Cte. C$	Deudora	1	1	0	0	NIO	1	1	AVANZ	Secc. 7	1
+1101-02	4 - Subcuenta	Efectivo Moneda Extranjera (US$)	Deudora	1	0	0	0	USD	1	0		Secc. 30	1
+1101-02-0001	5 - Auxiliar 1	Caja General Moneda Extranjera	Deudora	1	1	0	0	USD	1	0		Secc. 30	1
+1101-02-0002	5 - Auxiliar 1	Caja Chica Moneda Extranjera	Deudora	1	1	0	0	USD	1	0		Secc. 30	1
+1101-02-0003	5 - Auxiliar 1	Bancos Moneda Extranjera (US$)	Deudora	1	0	0	0	USD	1	0		Secc. 30	1
+1101-02-0003-01	6 - Auxiliar 2	BAC Credomatic - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	BAC	Secc. 30	1
+1101-02-0003-02	6 - Auxiliar 2	BANPRO - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	BANPRO	Secc. 30	1
+1101-02-0003-03	6 - Auxiliar 2	LAFISE Bancentro - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	LAFISE	Secc. 30	1
+1101-02-0003-04	6 - Auxiliar 2	BDF - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	BDF	Secc. 30	1
+1101-02-0003-05	6 - Auxiliar 2	Banco Ficohsa - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	FICOHSA	Secc. 30	1
+1101-02-0003-06	6 - Auxiliar 2	Banco Avanz - Cta. Cte. US$	Deudora	1	1	0	0	USD	1	1	AVANZ	Secc. 30	1
+1101-03	4 - Subcuenta	Equivalentes de Efectivo	Deudora	1	0	0	0	NIO	0	0		Secc. 7	1
+1101-03-0001	5 - Auxiliar 1	Depósitos a Plazo Fijo (<= 3 meses) C$	Deudora	1	1	0	0	NIO	0	0		Secc. 7	1
+1101-03-0002	5 - Auxiliar 1	Depósitos a Plazo Fijo (<= 3 meses) US$	Deudora	1	1	0	0	USD	1	0		Secc. 7 / 30	1
+1102	3 - Cuenta Mayor	Inversiones Financieras Corrientes	Deudora	3	0	0	0	NIO	0	0		Secc. 11	1
+1102-01	4 - Subcuenta	Certificados de Depósito a Plazo (> 3 a 12 meses)	Deudora	3	1	0	0	NIO	0	0		Secc. 11	1
+1102-02	4 - Subcuenta	Mantenimiento de Valor sobre Inversiones	Deudora	3	1	0	0	NIO	1	0		Secc. 30	1
+1103	3 - Cuenta Mayor	Cuentas por Cobrar Comerciales	Deudora	2	0	0	0	NIO	0	0		Secc. 11 / 23	1
+1103-01	4 - Subcuenta	Clientes Nacionales	Deudora	2	1	0	1	NIO	0	0		Secc. 23	1
+1103-02	4 - Subcuenta	Clientes del Exterior	Deudora	2	1	0	1	USD	1	0		Secc. 23 / 30	1
+1103-03	4 - Subcuenta	Documentos por Cobrar	Deudora	2	1	0	1	NIO	0	0		Secc. 11	1
+1103-04	4 - Subcuenta	Mantenimiento de Valor por Cobrar	Deudora	2	1	0	1	NIO	1	0		Secc. 30	1
+1103-99	4 - Subcuenta	(-) Estimación para Cuentas Incobrables	Acreedora	2	1	0	0	NIO	0	0		Secc. 11	1
+1104	3 - Cuenta Mayor	Otras Cuentas por Cobrar	Deudora	2	0	0	0	NIO	0	0		Secc. 11	1
+1104-01	4 - Subcuenta	Préstamos y Anticipos a Empleados	Deudora	2	1	0	1	NIO	0	0		Secc. 11	1
+1104-02	4 - Subcuenta	Anticipos a Proveedores	Deudora	2	1	0	1	NIO	0	0		Secc. 13	1
+1104-03	4 - Subcuenta	Anticipos Sujetos a Rendición de Cuentas	Deudora	2	1	0	1	NIO	0	0		Control Interno	1
+1104-04	4 - Subcuenta	Cuentas por Cobrar Socios y Partes Relacionadas	Deudora	2	1	0	1	NIO	0	0		Secc. 33	1
+1104-05	4 - Subcuenta	Deudores Diversos y Reclamos por Cobrar	Deudora	2	1	0	1	NIO	0	0		Secc. 11	1
+1105	3 - Cuenta Mayor	Inventarios	Deudora	4	0	0	0	NIO	0	0		Secc. 13	1
+1105-01	4 - Subcuenta	Inventario de Mercadería para la Venta	Deudora	4	0	0	0	NIO	0	0		Secc. 13	1
+1105-01-0001	5 - Auxiliar 1	Mercadería - Línea Principal / Categoría 01	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-01-0002	5 - Auxiliar 1	Mercadería - Categoría 02	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-01-0003	5 - Auxiliar 1	Mercadería - Otros Productos Comerciales	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-02	4 - Subcuenta	Mercadería en Tránsito (Importaciones)	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-03	4 - Subcuenta	Mercadería Entregada en Consignación	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-04	4 - Subcuenta	Suministros y Materiales de Consumo Interno	Deudora	4	1	0	0	NIO	0	0		Secc. 13	1
+1105-99	4 - Subcuenta	(-) Estimación por Deterioro y Obsolescencia de Inventario	Acreedora	4	1	0	0	NIO	0	0		Secc. 13	1
+1106	3 - Cuenta Mayor	Impuestos Pagados por Anticipado y Acreditables	Deudora	5	0	0	0	NIO	0	0		Ley 822 / Secc. 29	1
+1106-01	4 - Subcuenta	Dirección General de Ingresos (DGI)	Deudora	5	0	0	0	NIO	0	0		Ley 822	1
+1106-01-0001	5 - Auxiliar 1	IVA Acreditable en Compras Locales (15%)	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-01-0002	5 - Auxiliar 1	IVA Acreditable en Importaciones (15%)	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-01-0003	5 - Auxiliar 1	Anticipo IR / Pago Mínimo Definitivo (PMD 1%)	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-01-0004	5 - Auxiliar 1	Retenciones IR en la Fuente a Favor (2% )	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-01-0005	5 - Auxiliar 1	Retenciones de IVA a Favor	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-01-0006	5 - Auxiliar 1	Saldo a Favor de Impuestos DGI	Deudora	5	1	0	0	NIO	0	0		Ley 822	1
+1106-02	4 - Subcuenta	Alcaldías Municipales	Deudora	5	0	0	0	NIO	0	0		Plan de Arbitrios	1
+1106-02-0001	5 - Auxiliar 1	Retención IMI sobre Ventas a Favor (1%)	Deudora	5	1	0	0	NIO	0	0		Plan de Arbitrios	1
+1106-02-0002	5 - Auxiliar 1	Impuesto Municipal sobre Ingresos (IMI) Anticipado	Deudora	5	1	0	0	NIO	0	0		Plan de Arbitrios	1
+1107	3 - Cuenta Mayor	Gastos Pagados por Anticipado	Deudora	5	0	0	0	NIO	0	0		Secc. 4	1
+1107-01	4 - Subcuenta	Seguros Pagados por Anticipado	Deudora	5	0	0	0	NIO	0	0		Secc. 4	1
+1107-01-0001	5 - Auxiliar 1	Seguros de Inmuebles e Inventario	Deudora	5	1	0	0	NIO	0	0		Secc. 4	1
+1107-01-0002	5 - Auxiliar 1	Seguros de Vehículos	Deudora	5	1	0	0	NIO	0	0		Secc. 4	1
+1107-01-0003	5 - Auxiliar 1	Seguros Colectivos de Personal / Vida	Deudora	5	1	0	0	NIO	0	0		Secc. 4	1
+1107-02	4 - Subcuenta	Alquileres Pagados por Anticipado	Deudora	5	1	0	0	NIO	0	0		Secc. 20	1
+1107-03	4 - Subcuenta	Publicidad y Suscripciones Pagadas por Anticipado	Deudora	5	1	0	0	NIO	0	0		Secc. 4	1
+1107-04	4 - Subcuenta	Intereses y Comisiones Pagados por Anticipado	Deudora	5	1	0	0	NIO	0	0		Secc. 4	1
+12	2 - Grupo	ACTIVO NO CORRIENTE	Deudora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 4	1
+1201	3 - Cuenta Mayor	Propiedad, Planta y Equipo (Costo)	Deudora	6	0	0	0	NIO	0	0		Secc. 17	1
+1201-01	4 - Subcuenta	Terrenos	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-02	4 - Subcuenta	Edificios e Instalaciones	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-03	4 - Subcuenta	Mejoras a Locales Arrendados	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-04	4 - Subcuenta	Mobiliario y Equipo de Oficina	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-05	4 - Subcuenta	Equipo de Tienda y Exhibición	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-06	4 - Subcuenta	Equipo de Cómputo y Tecnología	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-07	4 - Subcuenta	Vehículos y Equipo Rodante	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-08	4 - Subcuenta	Herramientas y Otros Equipos	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1201-09	4 - Subcuenta	Construcciones y Remodelaciones en Proceso	Deudora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202	3 - Cuenta Mayor	(-) Depreciación y Deterioro Acumulado de PPE	Acreedora	6	0	0	0	NIO	0	0		Secc. 17 / 27	1
+1202-01	4 - Subcuenta	(-) Depreciación Acumulada - Edificios e Instalaciones	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-02	4 - Subcuenta	(-) Depreciación Acumulada - Mejoras a Locales Arrendados	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-03	4 - Subcuenta	(-) Depreciación Acumulada - Mobiliario y Equipo de Oficina	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-04	4 - Subcuenta	(-) Depreciación Acumulada - Equipo de Tienda y Exhibición	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-05	4 - Subcuenta	(-) Depreciación Acumulada - Equipo de Cómputo	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-06	4 - Subcuenta	(-) Depreciación Acumulada - Vehículos y Equipo Rodante	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-07	4 - Subcuenta	(-) Depreciación Acumulada - Herramientas y Otros Equipos	Acreedora	6	1	0	0	NIO	0	0		Secc. 17	1
+1202-98	4 - Subcuenta	(-) Deterioro Acumulado de Propiedad, Planta y Equipo	Acreedora	6	1	0	0	NIO	0	0		Secc. 27	1
+1203	3 - Cuenta Mayor	Activos Intangibles	Deudora	7	0	0	0	NIO	0	0		Secc. 18	1
+1203-01	4 - Subcuenta	Software y Licencias Informáticas	Deudora	7	1	0	0	NIO	0	0		Secc. 18	1
+1203-02	4 - Subcuenta	Marcas Comerciales y Patentes	Deudora	7	1	0	0	NIO	0	0		Secc. 18	1
+1203-99	4 - Subcuenta	(-) Amortización Acumulada de Intangibles	Acreedora	7	1	0	0	NIO	0	0		Secc. 18	1
+1204	3 - Cuenta Mayor	Propiedades de Inversión	Deudora	7	0	0	0	NIO	0	0		Secc. 16	1
+1204-01	4 - Subcuenta	Terrenos y Locales para Arrendamiento	Deudora	7	1	0	0	NIO	0	0		Secc. 16	1
+1205	3 - Cuenta Mayor	Otros Activos No Corrientes	Deudora	7	0	0	0	NIO	0	0		Secc. 4 / 29	1
+1205-01	4 - Subcuenta	Inversiones Financieras a Largo Plazo	Deudora	7	1	0	0	NIO	0	0		Secc. 11	1
+1205-02	4 - Subcuenta	Depósitos en Garantía	Deudora	7	1	0	0	NIO	0	0		Secc. 11	1
+1205-03	4 - Subcuenta	Activo por Impuesto Diferido	Deudora	7	1	0	0	NIO	0	0		Secc. 29	1
+2	1 - Clase	PASIVO	Acreedora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 2-4	1
+21	2 - Grupo	PASIVO CORRIENTE	Acreedora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 4	1
+2101	3 - Cuenta Mayor	Cuentas por Pagar Comerciales	Acreedora	8	0	0	0	NIO	0	0		Secc. 11	1
+2101-01	4 - Subcuenta	Proveedores Nacionales	Acreedora	8	1	0	1	NIO	0	0		Secc. 11	1
+2101-02	4 - Subcuenta	Proveedores del Exterior	Acreedora	8	1	0	1	USD	1	0		Secc. 11 / 30	1
+2101-03	4 - Subcuenta	Documentos por Pagar Comerciales	Acreedora	8	1	0	1	NIO	0	0		Secc. 11	1
+2101-04	4 - Subcuenta	Mantenimiento de Valor por Pagar	Acreedora	8	1	0	1	NIO	1	0		Secc. 30	1
+2102	3 - Cuenta Mayor	Obligaciones Financieras Corrientes	Acreedora	8	0	0	0	NIO	0	0		Secc. 11	1
+2102-01	4 - Subcuenta	Préstamos Bancarios Corto Plazo - Principal	Acreedora	8	1	0	1	NIO	0	0		Secc. 11	1
+2102-02	4 - Subcuenta	Intereses por Pagar sobre Préstamos Bancarios	Acreedora	8	1	0	1	NIO	0	0		Secc. 11	1
+2102-03	4 - Subcuenta	Porción Corriente de Préstamos a Largo Plazo	Acreedora	8	1	0	1	NIO	0	0		Secc. 11	1
+2102-04	4 - Subcuenta	Sobregiros Bancarios	Acreedora	8	1	0	0	NIO	0	0		Secc. 11	1
+2102-05	4 - Subcuenta	Tarjetas de Crédito Empresariales por Pagar	Acreedora	8	1	0	0	NIO	0	0		Secc. 11	1
+2102-06	4 - Subcuenta	Préstamos de Socios y Accionistas Corto Plazo	Acreedora	8	1	0	1	NIO	0	0		Secc. 33	1
+2103	3 - Cuenta Mayor	Impuestos por Pagar	Acreedora	9	0	0	0	NIO	0	0		Ley 822 / Secc. 29	1
+2103-01	4 - Subcuenta	Dirección General de Ingresos (DGI)	Acreedora	9	0	0	0	NIO	0	0		Ley 822	1
+2103-01-0001	5 - Auxiliar 1	IVA Débito Fiscal en Ventas (15%)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2103-01-0002	5 - Auxiliar 1	IVA por Pagar (Liquidación Neta)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2103-01-0003	5 - Auxiliar 1	IR Anual por Pagar (30%)	Acreedora	9	1	0	0	NIO	0	0		Ley 822 / Secc. 29	1
+2103-01-0004	5 - Auxiliar 1	Anticipo IR / PMD 1% por Enterar	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2103-02	4 - Subcuenta	Alcaldías Municipales	Acreedora	9	0	0	0	NIO	0	0		Plan de Arbitrios	1
+2103-02-0001	5 - Auxiliar 1	Impuesto Municipal sobre Ingresos (IMI 1%)	Acreedora	9	1	0	0	NIO	0	0		Plan de Arbitrios	1
+2103-02-0002	5 - Auxiliar 1	Impuesto de Bienes Inmuebles (IBI)	Acreedora	9	1	0	0	NIO	0	0		Plan de Arbitrios	1
+2103-02-0003	5 - Auxiliar 1	Tasa por Recolección de Basura y Matrícula	Acreedora	9	1	0	0	NIO	0	0		Plan de Arbitrios	1
+2104	3 - Cuenta Mayor	Retenciones por Pagar	Acreedora	9	0	0	0	NIO	0	0		Ley 822	1
+2104-01	4 - Subcuenta	Retenciones IR en la Fuente (DGI)	Acreedora	9	0	0	0	NIO	0	0		Ley 822	1
+2104-01-0001	5 - Auxiliar 1	Retención IR Rentas de Trabajo (Salarios)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-01-0002	5 - Auxiliar 1	Retención IR Compra de Bienes y Servicios (2%)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-01-0003	5 - Auxiliar 1	Retención IR Servicios Profesionales / Honorarios (10%)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-01-0004	5 - Auxiliar 1	Retención IR No Residentes (15% - 20%)	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-01-0005	5 - Auxiliar 1	Retención Definitiva por Pagar	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-02	4 - Subcuenta	Retención de IVA por Pagar	Acreedora	9	1	0	0	NIO	0	0		Ley 822	1
+2104-03	4 - Subcuenta	Retención IMI Municipal por Pagar (1%)	Acreedora	9	1	0	0	NIO	0	0		Plan de Arbitrios	1
+2105	3 - Cuenta Mayor	Gastos Acumulados y Beneficios a Empleados	Acreedora	9	0	0	0	NIO	0	0		Secc. 28 / C.T.	1
+2105-01	4 - Subcuenta	Obligaciones Laborales y Seguridad Social	Acreedora	9	0	0	0	NIO	0	0		Secc. 28 / Ley 539	1
+2105-01-0001	5 - Auxiliar 1	Sueldos y Salarios por Pagar	Acreedora	9	1	0	0	NIO	0	0		Secc. 28	1
+2105-01-0002	5 - Auxiliar 1	INSS Laboral por Pagar (7%)	Acreedora	9	1	0	0	NIO	0	0		Ley 539	1
+2105-01-0003	5 - Auxiliar 1	INSS Patronal por Pagar (22.5%)	Acreedora	9	1	0	0	NIO	0	0		Ley 539	1
+2105-01-0004	5 - Auxiliar 1	INATEC por Pagar (2%)	Acreedora	9	1	0	0	NIO	0	0		Decreto 40-94	1
+2105-01-0005	5 - Auxiliar 1	Vacaciones Acumuladas por Pagar	Acreedora	9	1	0	0	NIO	0	0		C.T. / Secc. 28	1
+2105-01-0006	5 - Auxiliar 1	Décimo Tercer Mes (Aguinaldo) por Pagar	Acreedora	9	1	0	0	NIO	0	0		C.T. / Secc. 28	1
+2105-01-0007	5 - Auxiliar 1	Indemnización Laboral - Porción Corriente	Acreedora	9	1	0	0	NIO	0	0		C.T. / Secc. 28	1
+2105-01-0008	5 - Auxiliar 1	Otras Deducciones Laborales por Pagar (Seguros / Embargos)	Acreedora	9	1	0	0	NIO	0	0		C.T.	1
+2105-02	4 - Subcuenta	Servicios Públicos y Gastos Acumulados por Pagar	Acreedora	9	0	0	0	NIO	0	0		Secc. 11	1
+2105-02-0001	5 - Auxiliar 1	Energía Eléctrica por Pagar	Acreedora	9	1	0	0	NIO	0	0		Secc. 11	1
+2105-02-0002	5 - Auxiliar 1	Agua Potable por Pagar	Acreedora	9	1	0	0	NIO	0	0		Secc. 11	1
+2105-02-0003	5 - Auxiliar 1	Telefonía e Internet por Pagar	Acreedora	9	1	0	0	NIO	0	0		Secc. 11	1
+2105-02-0004	5 - Auxiliar 1	Reembolsos y Otros Gastos por Pagar	Acreedora	9	1	0	0	NIO	0	0		Secc. 11	1
+2106	3 - Cuenta Mayor	Provisiones y Otras Cuentas por Pagar Corrientes	Acreedora	9	0	0	0	NIO	0	0		Secc. 21 / 23	1
+2106-01	4 - Subcuenta	Anticipos Recibidos de Clientes	Acreedora	9	1	0	1	NIO	0	0		Secc. 23	1
+2106-02	4 - Subcuenta	Provisión para Garantías sobre Ventas	Acreedora	9	1	0	0	NIO	0	0		Secc. 21	1
+2106-03	4 - Subcuenta	Provisión para Litigios y Contingencias	Acreedora	9	1	0	0	NIO	0	0		Secc. 21	1
+2106-04	4 - Subcuenta	Dividendos por Pagar	Acreedora	9	1	0	1	NIO	0	0		Secc. 22	1
+2106-05	4 - Subcuenta	Acreedores Diversos	Acreedora	9	1	0	1	NIO	0	0		Secc. 11	1
+22	2 - Grupo	PASIVO NO CORRIENTE	Acreedora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 4	1
+2201	3 - Cuenta Mayor	Obligaciones Financieras No Corrientes	Acreedora	10	0	0	0	NIO	0	0		Secc. 11	1
+2201-01	4 - Subcuenta	Préstamos Bancarios a Largo Plazo (C$)	Acreedora	10	1	0	1	NIO	0	0		Secc. 11	1
+2201-02	4 - Subcuenta	Préstamos Bancarios a Largo Plazo (US$)	Acreedora	10	1	0	1	USD	1	0		Secc. 11 / 30	1
+2201-03	4 - Subcuenta	Préstamos de Socios y Accionistas a Largo Plazo	Acreedora	10	1	0	1	NIO	0	0		Secc. 33	1
+2202	3 - Cuenta Mayor	Provisiones y Otros Pasivos No Corrientes	Acreedora	10	0	0	0	NIO	0	0		Secc. 28 / 29	1
+2202-01	4 - Subcuenta	Provisión para Indemnización Laboral - Porción No Corriente	Acreedora	10	1	0	0	NIO	0	0		C.T. / Secc. 28	1
+2202-02	4 - Subcuenta	Pasivo por Impuesto Diferido	Acreedora	10	1	0	0	NIO	0	0		Secc. 29	1
+3	1 - Clase	PATRIMONIO (CAPITAL CONTABLE)	Acreedora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 2-4	1
+31	2 - Grupo	CAPITAL SOCIAL	Acreedora	0	0	0	0	NIO	0	0		Secc. 22	1
+3101	3 - Cuenta Mayor	Capital Social	Acreedora	11	0	0	0	NIO	0	0		Secc. 22	1
+3101-01	4 - Subcuenta	Capital Social Suscrito y Pagado	Acreedora	11	1	0	0	NIO	0	0		Secc. 22	1
+3101-02	4 - Subcuenta	(-) Capital Suscrito No Pagado	Deudora	11	1	0	0	NIO	0	0		Secc. 22	1
+3102	3 - Cuenta Mayor	Aportes para Futuras Capitalizaciones	Acreedora	11	0	0	0	NIO	0	0		Secc. 22	1
+3102-01	4 - Subcuenta	Aportes Adicionales de Socios	Acreedora	11	1	0	0	NIO	0	0		Secc. 22	1
+32	2 - Grupo	RESERVAS Y SUPERÁVIT	Acreedora	0	0	0	0	NIO	0	0		Cód. Comercio / Secc. 17	1
+3201	3 - Cuenta Mayor	Reserva Legal	Acreedora	11	0	0	0	NIO	0	0		Código de Comercio	1
+3201-01	4 - Subcuenta	Reserva Legal Acumulada	Acreedora	11	1	0	0	NIO	0	0		Código de Comercio	1
+3202	3 - Cuenta Mayor	Superávit por Revaluación	Acreedora	11	0	0	0	NIO	0	0		Secc. 17	1
+3202-01	4 - Subcuenta	Superávit por Revaluación de Propiedad, Planta y Equipo	Acreedora	11	1	0	0	NIO	0	0		Secc. 17	1
+33	2 - Grupo	RESULTADOS ACUMULADOS Y DEL EJERCICIO	Acreedora	0	0	0	0	NIO	0	0		Secc. 5-6	1
+3301	3 - Cuenta Mayor	Resultados Acumulados de Ejercicios Anteriores	Acreedora	11	0	0	0	NIO	0	0		Secc. 6	1
+3301-01	4 - Subcuenta	Utilidades Acumuladas de Ejercicios Anteriores	Acreedora	11	1	0	0	NIO	0	0		Secc. 6	1
+3301-02	4 - Subcuenta	(-) Pérdidas Acumuladas de Ejercicios Anteriores	Deudora	11	1	0	0	NIO	0	0		Secc. 6	1
+3301-03	4 - Subcuenta	Ajustes de Períodos Anteriores (Corrección de Errores)	Mixta	11	1	0	0	NIO	0	0		Secc. 10	1
+3302	3 - Cuenta Mayor	Resultado del Ejercicio	Acreedora	99	0	0	0	NIO	0	0		Secc. 5	1
+3302-01	4 - Subcuenta	Utilidad Neta del Ejercicio	Acreedora	99	1	0	0	NIO	0	0		Secc. 5	1
+3302-02	4 - Subcuenta	(-) Pérdida Neta del Ejercicio	Deudora	99	1	0	0	NIO	0	0		Secc. 5	1
+4	1 - Clase	INGRESOS	Acreedora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 2 / 23	1
+41	2 - Grupo	INGRESOS DE ACTIVIDADES ORDINARIAS	Acreedora	0	0	0	0	NIO	0	0		Secc. 23	1
+4101	3 - Cuenta Mayor	Ingresos por Ventas	Acreedora	12	0	1	0	NIO	0	0		Secc. 23	1
+4101-01	4 - Subcuenta	Ventas de Mercadería al Contado	Acreedora	12	1	1	0	NIO	0	0		Secc. 23	1
+4101-02	4 - Subcuenta	Ventas de Mercadería al Crédito	Acreedora	12	1	1	0	NIO	0	0		Secc. 23	1
+4101-03	4 - Subcuenta	Ventas de Mercadería en Línea / Comercio Electrónico	Acreedora	12	1	1	0	NIO	0	0		Secc. 23	1
+4101-04	4 - Subcuenta	Ingresos por Servicios Conexos / Envíos	Acreedora	12	1	1	0	NIO	0	0		Secc. 23	1
+4102	3 - Cuenta Mayor	(-) Descuentos, Rebajas y Devoluciones sobre Ventas	Deudora	12	0	1	0	NIO	0	0		Secc. 23	1
+4102-01	4 - Subcuenta	(-) Descuentos sobre Ventas	Deudora	12	1	1	0	NIO	0	0		Secc. 23	1
+4102-02	4 - Subcuenta	(-) Rebajas en Ventas por Productos Dañados	Deudora	12	1	1	0	NIO	0	0		Secc. 23	1
+4102-03	4 - Subcuenta	(-) Devoluciones sobre Ventas	Deudora	12	1	1	0	NIO	0	0		Secc. 23	1
+42	2 - Grupo	OTROS INGRESOS Y PRODUCTOS FINANCIEROS	Acreedora	0	0	0	0	NIO	0	0		Secc. 11 / 23 / 30	1
+4201	3 - Cuenta Mayor	Ingresos Financieros	Acreedora	16	0	1	0	NIO	0	0		Secc. 11 / 30	1
+4201-01	4 - Subcuenta	Intereses Ganados	Acreedora	16	1	1	0	NIO	0	0		Secc. 11	1
+4201-02	4 - Subcuenta	Ganancia por Diferencial Cambiario	Acreedora	16	1	1	0	NIO	0	0		Secc. 30	1
+4201-03	4 - Subcuenta	Ganancia por Mantenimiento de Valor	Acreedora	16	1	1	0	NIO	0	0		Secc. 30	1
+4202	3 - Cuenta Mayor	Otros Ingresos Operativos y Varios	Acreedora	16	0	1	0	NIO	0	0		Secc. 23	1
+4202-01	4 - Subcuenta	Ingresos por Alquileres	Acreedora	16	1	1	0	NIO	0	0		Secc. 20	1
+4202-02	4 - Subcuenta	Ganancia en Venta de Activo Fijo	Acreedora	16	1	1	0	NIO	0	0		Secc. 17	1
+4202-03	4 - Subcuenta	Ingresos por Sobrantes de Inventario	Acreedora	16	1	1	0	NIO	0	0		Secc. 13	1
+4202-04	4 - Subcuenta	Ingresos por Comisiones y Redondeo de Efectivo	Acreedora	16	1	1	0	NIO	0	0		Secc. 23	1
+4202-05	4 - Subcuenta	Otros Ingresos Varios	Acreedora	16	1	1	0	NIO	0	0		Secc. 23	1
+5	1 - Clase	COSTO DE VENTAS	Deudora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 13	1
+51	2 - Grupo	COSTO DE MERCADERÍA VENDIDA	Deudora	0	0	0	0	NIO	0	0		Secc. 13	1
+5101	3 - Cuenta Mayor	Costo de Ventas de Mercadería	Deudora	13	0	1	0	NIO	0	0		Secc. 13	1
+5101-01	4 - Subcuenta	Costo de Mercadería Vendida	Deudora	13	1	1	0	NIO	0	0		Secc. 13	1
+5101-02	4 - Subcuenta	Fletes y Acarreos sobre Compras	Deudora	13	1	1	0	NIO	0	0		Secc. 13	1
+5101-03	4 - Subcuenta	Gastos de Importación, Agenciamiento y DAI	Deudora	13	1	1	0	NIO	0	0		Secc. 13	1
+5101-04	4 - Subcuenta	Mermas y Pérdidas Normales de Inventario	Deudora	13	1	1	0	NIO	0	0		Secc. 13	1
+5102	3 - Cuenta Mayor	(-) Descuentos, Rebajas y Devoluciones sobre Compras	Acreedora	13	0	1	0	NIO	0	0		Secc. 13	1
+5102-01	4 - Subcuenta	(-) Descuentos sobre Compras	Acreedora	13	1	1	0	NIO	0	0		Secc. 13	1
+5102-02	4 - Subcuenta	(-) Rebajas y Devoluciones sobre Compras	Acreedora	13	1	1	0	NIO	0	0		Secc. 13	1
+6	1 - Clase	GASTOS	Deudora	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 2 / 5	1
+61	2 - Grupo	GASTOS DE VENTA	Deudora	0	0	1	0	NIO	0	0		Secc. 5	1
+6101	3 - Cuenta Mayor	Gastos de Personal - Ventas	Deudora	14	0	1	0	NIO	0	0		Secc. 28	1
+6101-01	4 - Subcuenta	Salarios y Remuneraciones de Ventas	Deudora	14	0	1	0	NIO	0	0		Secc. 28	1
+6101-01-0001	5 - Auxiliar 1	Salario Básico - Ventas	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6101-01-0002	5 - Auxiliar 1	Comisiones sobre Ventas	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6101-01-0003	5 - Auxiliar 1	Bonificaciones e Incentivos - Ventas	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6101-01-0004	5 - Auxiliar 1	Horas Extras - Ventas	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6101-01-0005	5 - Auxiliar 1	Viáticos de Alimentación, Transporte y Hospedaje - Ventas	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6101-02	4 - Subcuenta	Beneficios Sociales y Cargas Laborales - Ventas	Deudora	14	0	1	0	NIO	0	0		C.T. / Ley 539	1
+6101-02-0001	5 - Auxiliar 1	Vacaciones - Ventas	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6101-02-0002	5 - Auxiliar 1	Décimo Tercer Mes (Aguinaldo) - Ventas	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6101-02-0003	5 - Auxiliar 1	Indemnización Laboral - Ventas	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6101-02-0004	5 - Auxiliar 1	INSS Patronal (22.5%) - Ventas	Deudora	14	1	1	0	NIO	0	0		Ley 539	1
+6101-02-0005	5 - Auxiliar 1	INATEC (2%) - Ventas	Deudora	14	1	1	0	NIO	0	0		Decreto 40-94	1
+6102	3 - Cuenta Mayor	Gastos Comerciales, Mercadeo y Distribución	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6102-01	4 - Subcuenta	Publicidad, Mercadeo Digital y Promoción	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-02	4 - Subcuenta	Fletes sobre Ventas, Envíos y Reparto	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-03	4 - Subcuenta	Empaques, Bolsas y Material de Embalaje	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-04	4 - Subcuenta	Comisiones de POS y Pasarelas de Pago	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-05	4 - Subcuenta	Gastos de Ferias, Eventos y Exhibiciones	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-06	4 - Subcuenta	Alquiler de Local Comercial / Tienda	Deudora	14	1	1	0	NIO	0	0		Secc. 20	1
+6102-07	4 - Subcuenta	Mantenimiento y Operación de Equipo de Reparto	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6102-07-0001	5 - Auxiliar 1	Combustibles y Lubricantes - Reparto	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-07-0002	5 - Auxiliar 1	Reparaciones, Repuestos y Accesorios - Reparto	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6102-08	4 - Subcuenta	Depreciación de Equipo de Tienda y Reparto	Deudora	14	1	1	0	NIO	0	0		Secc. 17	1
+62	2 - Grupo	GASTOS DE ADMINISTRACIÓN	Deudora	0	0	1	0	NIO	0	0		Secc. 5	1
+6201	3 - Cuenta Mayor	Gastos de Personal - Administración	Deudora	14	0	1	0	NIO	0	0		Secc. 28	1
+6201-01	4 - Subcuenta	Salarios y Remuneraciones Administrativas	Deudora	14	0	1	0	NIO	0	0		Secc. 28	1
+6201-01-0001	5 - Auxiliar 1	Salario Básico - Administración	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6201-01-0002	5 - Auxiliar 1	Bonificaciones e Incentivos - Administración	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6201-01-0003	5 - Auxiliar 1	Horas Extras - Administración	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6201-01-0004	5 - Auxiliar 1	Viáticos (Alimentación, Transporte y Hospedaje)	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6201-01-0005	5 - Auxiliar 1	Gastos de Representación	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6201-01-0006	5 - Auxiliar 1	Gastos de Capacitación y Adiestramiento	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6201-01-0007	5 - Auxiliar 1	Subsidios y Otros Beneficios al Personal	Deudora	14	1	1	0	NIO	0	0		Secc. 28	1
+6201-02	4 - Subcuenta	Beneficios Sociales y Cargas Laborales - Administración	Deudora	14	0	1	0	NIO	0	0		C.T. / Ley 539	1
+6201-02-0001	5 - Auxiliar 1	Vacaciones - Administración	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6201-02-0002	5 - Auxiliar 1	Décimo Tercer Mes (Aguinaldo) - Administración	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6201-02-0003	5 - Auxiliar 1	Indemnización Laboral - Administración	Deudora	14	1	1	0	NIO	0	0		C.T. / Secc. 28	1
+6201-02-0004	5 - Auxiliar 1	INSS Patronal (22.5%) - Administración	Deudora	14	1	1	0	NIO	0	0		Ley 539	1
+6201-02-0005	5 - Auxiliar 1	INATEC (2%) - Administración	Deudora	14	1	1	0	NIO	0	0		Decreto 40-94	1
+6201-02-0006	5 - Auxiliar 1	Reposo Pre y Post Natal / Medicinas	Deudora	14	1	1	0	NIO	0	0		Ley 539	1
+6202	3 - Cuenta Mayor	Servicios Básicos y Comunicaciones	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6202-01	4 - Subcuenta	Agua Potable	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6202-02	4 - Subcuenta	Energía Eléctrica	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6202-03	4 - Subcuenta	Telefonía Fija y Móvil	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6202-04	4 - Subcuenta	Internet y Servicios en la Nube	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6202-05	4 - Subcuenta	Correos y Mensajería	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6203	3 - Cuenta Mayor	Impuestos y Tasas Municipales	Deudora	14	0	1	0	NIO	0	0		Plan de Arbitrios	1
+6203-01	4 - Subcuenta	Impuesto Municipal sobre Ingresos (IMI 1%)	Deudora	14	1	1	0	NIO	0	0		Plan de Arbitrios	1
+6203-02	4 - Subcuenta	Impuesto de Bienes Inmuebles (IBI)	Deudora	14	1	1	0	NIO	0	0		Plan de Arbitrios	1
+6203-03	4 - Subcuenta	Matrícula Anual Municipal y Licencias	Deudora	14	1	1	0	NIO	0	0		Plan de Arbitrios	1
+6203-04	4 - Subcuenta	Tasa por Recolección de Basura	Deudora	14	1	1	0	NIO	0	0		Plan de Arbitrios	1
+6203-05	4 - Subcuenta	Stickers de Rodamiento e Impuestos Vehiculares	Deudora	14	1	1	0	NIO	0	0		Plan de Arbitrios	1
+6204	3 - Cuenta Mayor	Mantenimiento y Reparaciones	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6204-01	4 - Subcuenta	Mantenimiento de Edificios y Locales	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6204-02	4 - Subcuenta	Mantenimiento de Mobiliario y Equipos de Oficina	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6204-03	4 - Subcuenta	Mantenimiento de Equipo de Cómputo	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6204-04	4 - Subcuenta	Mantenimiento de Equipo Rodante Administrativo	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6205	3 - Cuenta Mayor	Depreciaciones y Amortizaciones Administrativas	Deudora	14	0	1	0	NIO	0	0		Secc. 17 / 18	1
+6205-01	4 - Subcuenta	Depreciación de Edificios e Instalaciones	Deudora	14	1	1	0	NIO	0	0		Secc. 17	1
+6205-02	4 - Subcuenta	Depreciación de Mobiliario y Equipo de Oficina	Deudora	14	1	1	0	NIO	0	0		Secc. 17	1
+6205-03	4 - Subcuenta	Depreciación de Equipo de Cómputo	Deudora	14	1	1	0	NIO	0	0		Secc. 17	1
+6205-04	4 - Subcuenta	Depreciación de Vehículos Administrativos	Deudora	14	1	1	0	NIO	0	0		Secc. 17	1
+6205-05	4 - Subcuenta	Amortización de Software y Activos Intangibles	Deudora	14	1	1	0	NIO	0	0		Secc. 18	1
+6206	3 - Cuenta Mayor	Seguros	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6206-01	4 - Subcuenta	Seguros de Edificios e Inventarios	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6206-02	4 - Subcuenta	Seguros Colectivos de Personal	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6206-03	4 - Subcuenta	Seguros Obligatorios y de Cobertura de Vehículos	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6207	3 - Cuenta Mayor	Suministros, Papelería y Oficina	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6207-01	4 - Subcuenta	Papelería y Útiles de Oficina	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6207-02	4 - Subcuenta	Artículos de Higiene y Limpieza	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6207-03	4 - Subcuenta	Cafetería y Atenciones de Oficina	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6208	3 - Cuenta Mayor	Honorarios Profesionales y Subcontrataciones	Deudora	14	0	1	0	NIO	0	0		Secc. 5	1
+6208-01	4 - Subcuenta	Honorarios Legales y Notariales	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6208-02	4 - Subcuenta	Honorarios Contables y de Auditoría	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6208-03	4 - Subcuenta	Asesoría Técnica y Sistemas	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6208-04	4 - Subcuenta	Servicios de Vigilancia y Seguridad	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6209	3 - Cuenta Mayor	Alquileres, Suscripciones y Otros Gastos Generales	Deudora	14	0	1	0	NIO	0	0		Secc. 5 / 20	1
+6209-01	4 - Subcuenta	Alquileres de Oficinas y Bodegas	Deudora	14	1	1	0	NIO	0	0		Secc. 20	1
+6209-02	4 - Subcuenta	Alquileres de Vehículos y Equipos	Deudora	14	1	1	0	NIO	0	0		Secc. 20	1
+6209-03	4 - Subcuenta	Cuotas, Membresías y Suscripciones de Software	Deudora	14	1	1	0	NIO	0	0		Secc. 5	1
+6209-04	4 - Subcuenta	Faltantes de Efectivo e Inventario (Ajustes Definitivos)	Deudora	14	1	1	0	NIO	0	0		Control Interno	1
+6210	3 - Cuenta Mayor	Gastos por Estimaciones y Deterioro	Deudora	14	0	1	0	NIO	0	0		Secc. 11 / 13 / 27	1
+6210-01	4 - Subcuenta	Gasto por Estimación de Cuentas Incobrables	Deudora	14	1	1	0	NIO	0	0		Secc. 11	1
+6210-02	4 - Subcuenta	Gasto por Deterioro y Obsolescencia de Inventario	Deudora	14	1	1	0	NIO	0	0		Secc. 13	1
+6210-03	4 - Subcuenta	Gasto por Deterioro de Propiedad, Planta y Equipo	Deudora	14	1	1	0	NIO	0	0		Secc. 27	1
+63	2 - Grupo	GASTOS FINANCIEROS	Deudora	0	0	1	0	NIO	0	0		Secc. 11 / 30	1
+6301	3 - Cuenta Mayor	Gastos Financieros	Deudora	16	0	1	0	NIO	0	0		Secc. 11 / 30	1
+6301-01	4 - Subcuenta	Intereses sobre Préstamos Bancarios	Deudora	16	1	1	0	NIO	0	0		Secc. 11	1
+6301-02	4 - Subcuenta	Comisiones y Servicios Bancarios	Deudora	16	1	1	0	NIO	0	0		Secc. 11	1
+6301-03	4 - Subcuenta	Pérdida por Diferencial Cambiario	Deudora	16	1	1	0	NIO	0	0		Secc. 30	1
+6301-04	4 - Subcuenta	Pérdida por Mantenimiento de Valor	Deudora	16	1	1	0	NIO	0	0		Secc. 30	1
+64	2 - Grupo	GASTOS NO DEDUCIBLES (CONTROL FISCAL)	Deudora	0	0	1	0	NIO	0	0		Ley 822 Art. 43	1
+6401	3 - Cuenta Mayor	Gastos No Deducibles del IR	Deudora	15	0	1	0	NIO	0	0		Ley 822 Art. 43	1
+6401-01	4 - Subcuenta	Multas, Recargos y Sanciones Fiscales/Municipales	Deudora	15	1	1	0	NIO	0	0		Ley 822 Art. 43	1
+6401-02	4 - Subcuenta	Gastos con Soportes Insuficientes / Sin Factura Legal	Deudora	15	1	1	0	NIO	0	0		Ley 822 Art. 43	1
+6401-03	4 - Subcuenta	Otros Gastos No Deducibles	Deudora	15	1	1	0	NIO	0	0		Ley 822 Art. 43	1
+65	2 - Grupo	IMPUESTO A LAS GANANCIAS	Deudora	0	0	0	0	NIO	0	0		Secc. 29 / Ley 822	1
+6501	3 - Cuenta Mayor	Gasto por Impuesto sobre la Renta (IR)	Deudora	17	0	0	0	NIO	0	0		Secc. 29	1
+6501-01	4 - Subcuenta	Impuesto sobre la Renta (IR) Corriente	Deudora	17	1	0	0	NIO	0	0		Secc. 29 / Ley 822	1
+6501-02	4 - Subcuenta	Impuesto sobre la Renta (IR) Diferido	Deudora	17	1	0	0	NIO	0	0		Secc. 29	1
+7	1 - Clase	CUENTAS TRANSITORIAS (CONTROL INTERNO)	Mixta	0	0	0	0	NIO	0	0		Control Interno	1
+71	2 - Grupo	PARTIDAS POR IDENTIFICAR	Mixta	0	0	0	0	NIO	0	0		Control Interno	1
+7101	3 - Cuenta Mayor	Cobros Pendientes de Aplicar	Acreedora	19	0	0	0	NIO	0	0		Control Interno	1
+7101-01	4 - Subcuenta	Depósitos Bancarios por Identificar	Acreedora	19	1	0	0	NIO	0	0		Control Interno	1
+7101-02	4 - Subcuenta	Cobros sin Documentar	Acreedora	19	1	0	0	NIO	0	0		Control Interno	1
+7102	3 - Cuenta Mayor	Pagos Pendientes de Aplicar	Deudora	19	0	0	0	NIO	0	0		Control Interno	1
+7102-01	4 - Subcuenta	Pagos y Egresos sin Documentar	Deudora	19	1	0	0	NIO	0	0		Control Interno	1
+72	2 - Grupo	MOVIMIENTOS EN TRÁNSITO	Mixta	0	0	0	0	NIO	0	0		Control Interno	1
+7201	3 - Cuenta Mayor	Transferencias Bancarias en Tránsito	Mixta	19	0	0	0	NIO	0	0		Control Interno	1
+7201-01	4 - Subcuenta	Traslados entre Cuentas Propias	Mixta	19	1	0	0	NIO	0	0		Control Interno	1
+7202	3 - Cuenta Mayor	Remesas y Ventas POS en Tránsito	Deudora	19	0	0	0	NIO	0	0		Control Interno	1
+7202-01	4 - Subcuenta	Ventas con Tarjeta de Crédito/Débito por Liquidar (POS)	Deudora	19	1	0	0	NIO	0	0		Control Interno	1
+73	2 - Grupo	DIFERENCIAS POR REGULARIZAR	Mixta	0	0	0	0	NIO	0	0		Control Interno	1
+7301	3 - Cuenta Mayor	Faltantes y Sobrantes de Caja por Aclarar	Mixta	19	0	0	0	NIO	0	0		Control Interno	1
+7301-01	4 - Subcuenta	Faltantes de Caja por Aclarar	Deudora	19	1	0	0	NIO	0	0		Control Interno	1
+7301-02	4 - Subcuenta	Sobrantes de Caja por Aclarar	Acreedora	19	1	0	0	NIO	0	0		Control Interno	1
+7302	3 - Cuenta Mayor	Diferencias de Inventario por Regularizar	Mixta	19	0	0	0	NIO	0	0		Secc. 13	1
+7302-01	4 - Subcuenta	Conciliación / Faltantes y Sobrantes de Inventario	Mixta	19	1	0	0	NIO	0	0		Secc. 13	1
+7303	3 - Cuenta Mayor	Partidas en Conciliación Bancaria	Mixta	19	0	0	0	NIO	0	0		Control Interno	1
+7303-01	4 - Subcuenta	Cheques y Partidas Pendientes de Conciliar	Mixta	19	1	0	0	NIO	0	0		Control Interno	1
+8	1 - Clase	CUENTAS DE ORDEN	Mixta	0	0	0	0	NIO	0	0		NIIF PYMES Secc. 8	1
+81	2 - Grupo	CUENTAS DE ORDEN DEUDORAS	Deudora	0	0	0	0	NIO	0	0		Secc. 8	1
+8101	3 - Cuenta Mayor	Mercadería Recibida en Consignación	Deudora	18	0	0	0	NIO	0	0		Secc. 8	1
+8101-01	4 - Subcuenta	Mercadería en Consignación de Terceros	Deudora	18	1	0	1	NIO	0	0		Secc. 8	1
+8102	3 - Cuenta Mayor	Bienes en Poder de Terceros	Deudora	18	0	0	0	NIO	0	0		Secc. 8	1
+8102-01	4 - Subcuenta	Activos en Comodato o Préstamo	Deudora	18	1	0	1	NIO	0	0		Secc. 8	1
+8103	3 - Cuenta Mayor	Garantías y Avales Recibidos	Deudora	18	0	0	0	NIO	0	0		Secc. 8	1
+8103-01	4 - Subcuenta	Garantías Recibidas de Clientes	Deudora	18	1	0	1	NIO	0	0		Secc. 8	1
+8104	3 - Cuenta Mayor	Documentos y Valores en Custodia	Deudora	18	0	0	0	NIO	0	0		Secc. 8	1
+8104-01	4 - Subcuenta	Cheques y Documentos en Garantía	Deudora	18	1	0	1	NIO	0	0		Secc. 8	1
+82	2 - Grupo	CUENTAS DE ORDEN ACREEDORAS (POR CONTRA)	Acreedora	0	0	0	0	NIO	0	0		Secc. 8	1
+8201	3 - Cuenta Mayor	Consignación de Mercadería por Contra	Acreedora	18	0	0	0	NIO	0	0		Secc. 8	1
+8201-01	4 - Subcuenta	Mercadería en Consignación de Terceros (Por Contra)	Acreedora	18	1	0	1	NIO	0	0		Secc. 8	1
+8202	3 - Cuenta Mayor	Bienes en Poder de Terceros por Contra	Acreedora	18	0	0	0	NIO	0	0		Secc. 8	1
+8202-01	4 - Subcuenta	Activos en Comodato o Préstamo (Por Contra)	Acreedora	18	1	0	1	NIO	0	0		Secc. 8	1
+8203	3 - Cuenta Mayor	Garantías y Avales Recibidos por Contra	Acreedora	18	0	0	0	NIO	0	0		Secc. 8	1
+8203-01	4 - Subcuenta	Garantías Recibidas de Clientes (Por Contra)	Acreedora	18	1	0	1	NIO	0	0		Secc. 8	1
+8204	3 - Cuenta Mayor	Documentos y Valores en Custodia por Contra	Acreedora	18	0	0	0	NIO	0	0		Secc. 8	1
+8204-01	4 - Subcuenta	Cheques y Documentos en Garantía (Por Contra)	Acreedora	18	1	0	1	NIO	0	0		Secc. 8	1

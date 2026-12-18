@@ -1,0 +1,41 @@
+node_modules/
+build/
+dist/
+dev-dist/
+dist-electron/
+coverage/
+.vercel/
+.aistudio/
+.DS_Store
+*.log
+
+# Environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Local runtime ERP data, user credentials & flags
+data/
+data/usuarios.json
+data/usuarios.backup.json
+data/.runtime_session_secret
+data/.runtime_encryption_key
+data/*.json
+data/*.flag
+*.flag
+
+# Local automated backups & database files (keep official Supabase schema SQL tracked)
+backups_locales/
+*.sql
+!supabase_schema.sql
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Firebase Admin / GCP service account credentials
+*firebase-adminsdk*.json
+serviceAccountKey.json
+service-account*.json
+credentials*.json

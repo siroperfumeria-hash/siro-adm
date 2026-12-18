@@ -1,0 +1,2518 @@
+import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
+import type { Pool } from 'pg';
+import {
+  requireAuth,
+  requireRoleOrFunction,
+  type AuthRequest,
+} from '../middleware/auth';
+import {
+  pickAllowedFields,
+  PRODUCT_ALLOWED_KEYS,
+  PRODUCT_SHEET_ALLOWED_KEYS,
+  safeServerErrorMessage,
+  sanitizeInputValueDeep,
+} from '../lib/serverSanitizers';
+import { sanitizePlainText } from '../utils/sanitizeExport';
+import {
+  broadcastSiroEvent,
+  getRealtimeStats,
+  type SiroRealtimeDomain,
+} from '../services/realtimeHub';
+import {
+  computeEffectiveCodeStatus,
+  computeSiroClubStats,
+  executeAtomicRedeem,
+  executeAtomicSpin,
+  exportCodesToCsv,
+  generateClubCodes,
+  normalizeSiroCode,
+  restoreProbabilityVersion,
+  validateAndSaveProbabilities,
+  validateClubCode,
+  type SiroClubStoreAdapter,
+} from '../services/siroClubService';
+import type {
+  Bodega,
+  Invoice,
+  InventoryAdjustment,
+  InventoryMovement,
+  Product,
+  SiroAttribute,
+  SiroCategory,
+  SiroClubCode,
+  SiroClubPrize,
+  SiroCollection,
+} from '../types';
+
+export interface SiroRouterDeps {
+  getCollectionData: (colName: string) => Promise<any[]>;
+  setDocResilient: (colName: string, docId: string, data: any, merge?: boolean) => Promise<any>;
+  deleteDocResilient: (colName: string, docId: string) => Promise<void>;
+  getDocResilient: (colName: string, docId: string) => Promise<any | null>;
+  getPool: () => Pool | null;
+  recordAudit: (evt: {
+    usuario: string;
+    rol?: string;
+    accion: string;
+    modulo: string;
+    tabla: string;
+    registroId?: string;
+    detalle?: Record<string, any>;
+    ip?: string;
+  }) => Promise<void>;
+}
+
+const VALID_ATTR_TYPES = new Set([
+  'texto',
+  'numero',
+  'precio',
+  'imagen',
+  'seleccion_unica',
+  'seleccion_multiple',
+  'fecha',
+  'descripcion',
+]);
+
+// Local inventory lock to prevent negative-stock races in non-Postgres dev mode
+let localInvMutex: Promise<void> = Promise.resolve();
+function withInventoryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = localInvMutex;
+  let release!: () => void;
+  localInvMutex = new Promise<void>((res) => {
+    release = res;
+  });
+  return prev.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  });
+}
+
+function slugify(input: string): string {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+function detectImageMimeFromMagicBytes(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function checkCatalogApiKey(req: Request, res: Response): boolean {
+  const configuredKey = String(process.env.SIRO_CATALOG_API_KEY || '').trim();
+  if (!configuredKey) return true; // Public catalog mode if no API key configured
+  const headerKey = String(
+    req.headers['x-api-key'] ||
+      (typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7)
+        : '')
+  ).trim();
+  if (!headerKey) {
+    res.status(401).json({ error: 'Falta cabecera X-API-Key para acceder a la API del Catálogo Digital SIRO.' });
+    return false;
+  }
+  const a = Buffer.from(configuredKey, 'utf8');
+  const b = Buffer.from(headerKey, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(403).json({ error: 'API Key del Catálogo Digital inválida.' });
+    return false;
+  }
+  return true;
+}
+
+function emitRealtime(domain: SiroRealtimeDomain, action: string, id?: string, actor?: string, summary?: string): void {
+  broadcastSiroEvent({ domain, action, id, actor, summary });
+}
+
+function resolveEffectiveCatalogStatus(p: Product): 'borrador' | 'publicado' | 'archivado' {
+  const rawCat = String(p.catalogStatus || '').trim().toLowerCase();
+  if (rawCat === 'borrador' || rawCat === 'publicado' || rawCat === 'archivado') {
+    return rawCat;
+  }
+  const rawProd = String(p.productStatus || '').trim().toLowerCase();
+  if (rawProd === 'borrador') return 'borrador';
+  if (rawProd === 'archivado') return 'archivado';
+  return 'publicado';
+}
+
+function sanitizeStringList(input: unknown, maxItems = 30, maxLen = 80): string[] {
+  const arr = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+    ? input.split(',')
+    : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of arr) {
+    const cleaned = sanitizePlainText(String(raw || ''), maxLen).trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseSizeMl(size?: string, sizeMl?: unknown): number | undefined {
+  if (sizeMl !== undefined && sizeMl !== null && sizeMl !== '') {
+    const n = Number(sizeMl);
+    if (Number.isFinite(n) && n > 0) return Math.round(n);
+  }
+  if (typeof size === 'string') {
+    const m = /(\d+(?:\.\d+)?)\s*(?:ml|cc|onz|oz)?/i.exec(size);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return Math.round(n);
+    }
+  }
+  return undefined;
+}
+
+function resolveProductCollections(
+  p: Product,
+  collectionsList: SiroCollection[]
+): { collectionIds: string[]; collectionNames: string[] } {
+  const idSet = new Set<string>();
+  const nameSet = new Set<string>();
+  const colById = new Map(collectionsList.map((c) => [c.id, c]));
+  const colByName = new Map(collectionsList.map((c) => [c.name.trim().toLowerCase(), c]));
+
+  for (const col of collectionsList) {
+    if (Array.isArray(col.productIds) && col.productIds.includes(p.id)) {
+      idSet.add(col.id);
+      nameSet.add(col.name);
+    }
+  }
+
+  const declared = [
+    ...(Array.isArray(p.collections) ? p.collections : []),
+    ...(p.collection ? [p.collection] : []),
+  ];
+  for (const entry of declared) {
+    const trimmed = String(entry || '').trim();
+    if (!trimmed) continue;
+    const byId = colById.get(trimmed);
+    if (byId) {
+      idSet.add(byId.id);
+      nameSet.add(byId.name);
+      continue;
+    }
+    const byName = colByName.get(trimmed.toLowerCase());
+    if (byName) {
+      idSet.add(byName.id);
+      nameSet.add(byName.name);
+    } else {
+      nameSet.add(trimmed);
+    }
+  }
+
+  return {
+    collectionIds: Array.from(idSet),
+    collectionNames: Array.from(nameSet),
+  };
+}
+
+function formatCatalogPublicProduct(p: Product, collectionsList: SiroCollection[]) {
+  const resolved = resolveProductCollections(p, collectionsList);
+  const categories = sanitizeStringList(
+    [p.category, ...(Array.isArray(p.categories) ? p.categories : [])],
+    12,
+    80
+  );
+  return {
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    brand: p.brand || 'SIRO',
+    description: p.description || '',
+    price: Number(p.price || 0),
+    stock: Math.max(0, Number(p.stock || 0)),
+    available: Number(p.stock || 0) > 0,
+    category: p.category,
+    categories,
+    collection: resolved.collectionNames[0] || p.collection || null,
+    collections: resolved.collectionNames,
+    collectionIds: resolved.collectionIds,
+    gender: p.gender || null,
+    concentration: p.concentration || null,
+    size: p.size || (p.sizeMl ? `${p.sizeMl} ml` : null),
+    sizeMl: parseSizeMl(p.size, p.sizeMl) ?? null,
+    olfactoryFamily: p.olfactoryFamily || null,
+    topNotes: p.topNotes || null,
+    heartNotes: p.heartNotes || null,
+    baseNotes: p.baseNotes || null,
+    mainAccords: Array.isArray(p.mainAccords) ? p.mainAccords : [],
+    recommendedSeason: Array.isArray(p.recommendedSeason) ? p.recommendedSeason : [],
+    usageOccasion: Array.isArray(p.usageOccasion) ? p.usageOccasion : [],
+    tags: Array.isArray(p.tags) ? p.tags : [],
+    mainImage: p.mainImage || null,
+    galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+    catalogStatus: resolveEffectiveCatalogStatus(p),
+    customAttributes: p.customAttributes || {},
+  };
+}
+
+export function createSiroRouter(deps: SiroRouterDeps): Router {
+  const router = Router();
+  const storeAdapter: SiroClubStoreAdapter = {
+    getCollection: deps.getCollectionData,
+    setDoc: deps.setDocResilient,
+    getDoc: deps.getDocResilient,
+    deleteDoc: deps.deleteDocResilient,
+    getPool: deps.getPool,
+  };
+
+  // ===========================================================================
+  // 1. REALTIME STATUS
+  // ===========================================================================
+  router.get('/siro/realtime/status', requireAuth, (_req: AuthRequest, res) => {
+    res.json({
+      wsPath: '/ws',
+      ...getRealtimeStats(),
+    });
+  });
+
+  // ===========================================================================
+  // 2. PRODUCTOS PERFUMERÍA (CRUD + DUPLICAR + ARCHIVAR + IMÁGENES)
+  // ===========================================================================
+  router.get(
+    '/siro/products',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.ver', 'productos.ver', 'ventas.ver', 'dashboard.ver']),
+    async (req: AuthRequest, res) => {
+      try {
+        let items = (await deps.getCollectionData('productos')) as Product[];
+        const q = String(req.query.q || '').trim().toLowerCase();
+        const brand = String(req.query.brand || '').trim().toLowerCase();
+        const category = String(req.query.category || '').trim().toLowerCase();
+        const collection = String(req.query.collection || '').trim().toLowerCase();
+        const status = String(req.query.status || '').trim().toLowerCase();
+        const includeArchived = req.query.includeArchived === 'true';
+
+        if (!includeArchived && !status) {
+          items = items.filter((p) => (p.productStatus || 'activo') !== 'archivado');
+        }
+        if (q) {
+          items = items.filter((p) =>
+            [p.name, p.code, p.brand, p.category, p.collection, p.olfactoryFamily, p.description]
+              .filter(Boolean)
+              .some((v) => String(v).toLowerCase().includes(q))
+          );
+        }
+        if (brand) items = items.filter((p) => String(p.brand || '').toLowerCase() === brand);
+        if (category) items = items.filter((p) => String(p.category || '').toLowerCase() === category);
+        if (collection) items = items.filter((p) => String(p.collection || '').toLowerCase() === collection);
+        if (status) items = items.filter((p) => String(p.productStatus || 'activo').toLowerCase() === status);
+
+        res.json({ products: items, total: items.length });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error listando productos') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/products/upload-image',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.crear', 'productos.editar']),
+    async (req: AuthRequest, res) => {
+      try {
+        const dataUrl = String(req.body?.dataUrl || '').trim();
+        const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+        if (!m) {
+          return res.status(400).json({ error: 'Formato de imagen inválido. Solo se admite PNG, JPEG o WEBP.' });
+        }
+        const buf = Buffer.from(m[2], 'base64');
+        if (buf.length === 0 || buf.length > 2 * 1024 * 1024) {
+          return res.status(400).json({ error: 'La imagen debe pesar entre 1 byte y 2 MB.' });
+        }
+        const realMime = detectImageMimeFromMagicBytes(buf);
+        if (!realMime) {
+          return res.status(400).json({ error: 'Contenido binario no corresponde a una imagen PNG, JPEG o WEBP válida.' });
+        }
+        const normalizedUrl = `data:${realMime};base64,${buf.toString('base64')}`;
+        res.json({ ok: true, imageUrl: normalizedUrl, mime: realMime, bytes: buf.length });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error procesando imagen') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/products',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const cleanBody = sanitizeInputValueDeep(req.body || {});
+        const allowed = pickAllowedFields<Record<string, any>>(cleanBody, PRODUCT_ALLOWED_KEYS);
+        const name = sanitizePlainText(allowed.name || cleanBody.nombre || '', 200);
+        if (!name) return res.status(400).json({ error: 'El nombre del producto es obligatorio.' });
+
+        const existing = (await deps.getCollectionData('productos')) as Product[];
+        const id = String(allowed.id || `prod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const code = sanitizePlainText(
+          allowed.code || `SIRO-${String(existing.length + 1).padStart(4, '0')}`,
+          64
+        );
+        const dupCode = existing.find((p) => p.id !== id && p.code?.toLowerCase() === code.toLowerCase());
+        if (dupCode) {
+          return res.status(409).json({ error: `Ya existe un producto con el código ${code}.` });
+        }
+
+        const price = Math.max(0, Number(allowed.price ?? 0));
+        const cost = Math.max(0, Number(allowed.cost ?? 0));
+        const stock = Math.max(0, Number(allowed.stock ?? 0));
+        const minStock = Math.max(0, Number(allowed.minStock ?? 5));
+        const nowIso = new Date().toISOString();
+
+        const productDoc: Product = {
+          id,
+          code,
+          name,
+          brand: sanitizePlainText(allowed.brand || 'SIRO', 120),
+          description: sanitizePlainText(allowed.description || '', 2000),
+          category: sanitizePlainText(allowed.category || 'Perfumería', 120),
+          subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
+          collection: allowed.collection ? sanitizePlainText(allowed.collection, 120) : undefined,
+          gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
+          olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
+          topNotes: allowed.topNotes ? sanitizePlainText(allowed.topNotes, 300) : undefined,
+          heartNotes: allowed.heartNotes ? sanitizePlainText(allowed.heartNotes, 300) : undefined,
+          baseNotes: allowed.baseNotes ? sanitizePlainText(allowed.baseNotes, 300) : undefined,
+          size: allowed.size ? sanitizePlainText(allowed.size, 60) : undefined,
+          mainImage: typeof allowed.mainImage === 'string' ? allowed.mainImage : undefined,
+          galleryImages: Array.isArray(allowed.galleryImages)
+            ? allowed.galleryImages.filter((u: any) => typeof u === 'string').slice(0, 12)
+            : [],
+          productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(String(allowed.productStatus))
+            ? (allowed.productStatus as Product['productStatus'])
+            : stock <= 0
+            ? 'agotado'
+            : 'activo',
+          catalogStatus: ['borrador', 'publicado', 'archivado'].includes(String(allowed.catalogStatus))
+            ? (allowed.catalogStatus as Product['catalogStatus'])
+            : allowed.productStatus === 'borrador'
+            ? 'borrador'
+            : allowed.productStatus === 'archivado'
+            ? 'archivado'
+            : 'publicado',
+          sizeMl: parseSizeMl(allowed.size, allowed.sizeMl),
+          customAttributes:
+            allowed.customAttributes && typeof allowed.customAttributes === 'object'
+              ? allowed.customAttributes
+              : {},
+          unit: sanitizePlainText(allowed.unit || 'UND', 24),
+          bodega: sanitizePlainText(allowed.bodega || 'Bodega Principal', 120),
+          price,
+          wholesalePrice: allowed.wholesalePrice !== undefined ? Number(allowed.wholesalePrice) : undefined,
+          creditPrice: allowed.creditPrice !== undefined ? Number(allowed.creditPrice) : undefined,
+          cost,
+          taxType: (allowed.taxType as any) || 'sin_iva',
+          taxRate: Number(allowed.taxRate ?? 0),
+          stock,
+          minStock,
+          updatedAt: nowIso,
+        };
+
+        await deps.setDocResilient('productos', id, productDoc, false);
+
+        if (stock > 0) {
+          const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+          await deps.setDocResilient('movimientos_inventario', movId, {
+            id: movId,
+            productId: id,
+            productCode: code,
+            productName: name,
+            type: 'entrada',
+            quantity: stock,
+            previousStock: 0,
+            newStock: stock,
+            unitCost: cost,
+            totalValue: Number((stock * cost).toFixed(2)),
+            concept: 'Registro inicial de producto',
+            reference: code,
+            bodega: productDoc.bodega,
+            user: req.user?.email || 'ADMIN',
+            date: nowIso,
+          });
+        }
+
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'CREAR_PRODUCTO',
+          modulo: 'PRODUCTOS',
+          tabla: 'productos',
+          registroId: id,
+          detalle: { code, name, price, stock },
+        });
+        emitRealtime('products', 'created', id, req.user?.email, name);
+        res.status(201).json(productDoc);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando producto') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/products/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.editar', 'inventario.costos']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('productos', id)) as Product | null;
+        if (!existing) return res.status(404).json({ error: 'Producto no encontrado.' });
+
+        const cleanBody = sanitizeInputValueDeep(req.body || {});
+        const allowed = pickAllowedFields<Record<string, any>>(cleanBody, PRODUCT_ALLOWED_KEYS);
+        const nextStock =
+          allowed.stock !== undefined ? Math.max(0, Number(allowed.stock)) : Number(existing.stock ?? 0);
+        const nextStatus =
+          allowed.productStatus ||
+          (existing.productStatus === 'archivado'
+            ? 'archivado'
+            : nextStock <= 0
+            ? 'agotado'
+            : existing.productStatus === 'agotado' && nextStock > 0
+            ? 'activo'
+            : existing.productStatus || 'activo');
+
+        const updated: Product = {
+          ...existing,
+          ...allowed,
+          id,
+          stock: nextStock,
+          price: allowed.price !== undefined ? Math.max(0, Number(allowed.price)) : Number(existing.price),
+          cost: allowed.cost !== undefined ? Math.max(0, Number(allowed.cost)) : Number(existing.cost),
+          minStock: allowed.minStock !== undefined ? Math.max(0, Number(allowed.minStock)) : Number(existing.minStock),
+          productStatus: nextStatus,
+          catalogStatus:
+            allowed.catalogStatus && ['borrador', 'publicado', 'archivado'].includes(String(allowed.catalogStatus))
+              ? allowed.catalogStatus
+              : nextStatus === 'borrador'
+              ? 'borrador'
+              : nextStatus === 'archivado'
+              ? 'archivado'
+              : existing.catalogStatus || 'publicado',
+          updatedAt: new Date().toISOString(),
+        };
+
+        await deps.setDocResilient('productos', id, updated, false);
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'ACTUALIZAR_PRODUCTO',
+          modulo: 'PRODUCTOS',
+          tabla: 'productos',
+          registroId: id,
+          detalle: { name: updated.name, price: updated.price, stock: updated.stock },
+        });
+        emitRealtime('products', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando producto') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/products/:id/duplicate',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const source = (await deps.getDocResilient('productos', String(req.params.id))) as Product | null;
+        if (!source) return res.status(404).json({ error: 'Producto origen no encontrado.' });
+        const newId = `prod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        const newCode = `${source.code}-COP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const duplicate: Product = {
+          ...source,
+          id: newId,
+          code: newCode,
+          name: `${source.name} (Copia)`,
+          stock: 0,
+          productStatus: 'borrador',
+          catalogStatus: 'borrador',
+          archivedAt: undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('productos', newId, duplicate, false);
+        emitRealtime('products', 'created', newId, req.user?.email, duplicate.name);
+        res.status(201).json(duplicate);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error duplicando producto') });
+      }
+    }
+  );
+
+  router.patch(
+    '/siro/products/:id/archive',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.editar']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const source = (await deps.getDocResilient('productos', id)) as Product | null;
+        if (!source) return res.status(404).json({ error: 'Producto no encontrado.' });
+        const archive = req.body?.archived !== false;
+        const updated: Product = {
+          ...source,
+          productStatus: archive ? 'archivado' : Number(source.stock || 0) > 0 ? 'activo' : 'agotado',
+          catalogStatus: archive ? 'archivado' : 'publicado',
+          archivedAt: archive ? new Date().toISOString() : undefined,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('productos', id, updated, false);
+        emitRealtime('products', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error archivando producto') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/products/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.eliminar']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('productos', id);
+        emitRealtime('products', 'deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando producto') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 2B. GESTOR DE FICHAS DE PRODUCTOS (DATOS DESCRIPTIVOS, OLFATIVOS Y CATÁLOGO)
+  //     Separa estrictamente la ficha visual/catálogo de precios, costos y stock ERP.
+  // ===========================================================================
+  router.get(
+    '/siro/product-sheets',
+    requireAuth,
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['fichas_productos.ver', 'productos.ver', 'inventario.ver', 'colecciones.ver']
+    ),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [products, collections, categories, attributes] = await Promise.all([
+          deps.getCollectionData('productos') as Promise<Product[]>,
+          deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+          deps.getCollectionData('siro_categories') as Promise<SiroCategory[]>,
+          deps.getCollectionData('siro_attributes') as Promise<SiroAttribute[]>,
+        ]);
+
+        const sortedCollections = [...collections].sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        const sortedCategories = [...categories]
+          .filter((c) => c.isActive !== false)
+          .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+        const sortedAttributes = [...attributes]
+          .filter((a) => a.isActive !== false)
+          .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+
+        const sheets = products.map((p) => {
+          const resolvedCols = resolveProductCollections(p, sortedCollections);
+          const catalogStatus = resolveEffectiveCatalogStatus(p);
+          return {
+            ...p,
+            catalogStatus,
+            sizeMl: parseSizeMl(p.size, p.sizeMl),
+            collectionIds: resolvedCols.collectionIds,
+            collections: resolvedCols.collectionNames,
+            categories: sanitizeStringList(
+              [p.category, ...(Array.isArray(p.categories) ? p.categories : [])],
+              12,
+              80
+            ),
+            mainAccords: Array.isArray(p.mainAccords) ? p.mainAccords : [],
+            recommendedSeason: Array.isArray(p.recommendedSeason) ? p.recommendedSeason : [],
+            usageOccasion: Array.isArray(p.usageOccasion) ? p.usageOccasion : [],
+            tags: Array.isArray(p.tags) ? p.tags : [],
+            galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+          };
+        });
+
+        const addUnique = (set: Set<string>, val?: string) => {
+          const v = String(val || '').trim();
+          if (v) set.add(v);
+        };
+        const addCsv = (set: Set<string>, val?: string | string[]) => {
+          if (Array.isArray(val)) {
+            val.forEach((x) => addUnique(set, x));
+          } else if (typeof val === 'string') {
+            val.split(',').forEach((x) => addUnique(set, x));
+          }
+        };
+
+        const brandSet = new Set<string>(['SIRO']);
+        const familySet = new Set<string>([
+          'Amaderada',
+          'Ámbar / Oriental',
+          'Floral',
+          'Cítrica',
+          'Gourmand',
+          'Aromática Fougère',
+          'Especiada',
+          'Almizclada',
+          'Acuática',
+        ]);
+        const noteSet = new Set<string>([
+          'Bergamota', 'Pomelo', 'Pimienta Rosa', 'Cardamomo', 'Azafrán',
+          'Rosa Damascena', 'Jazmín', 'Lavanda', 'Iris', 'Canela',
+          'Oud', 'Ámbar', 'Vainilla', 'Sándalo', 'Almizcle', 'Cedro', 'Pachulí', 'Cuero',
+        ]);
+        const accordSet = new Set<string>([
+          'Amaderado', 'Ámbar', 'Vainilla', 'Especiado Cálido', 'Floral Blanco',
+          'Cítrico', 'Dulce', 'Aromático', 'Atalcado', 'Cuero', 'Oud',
+        ]);
+        const seasonSet = new Set<string>(['Primavera', 'Verano', 'Otoño', 'Invierno', 'Todo el año']);
+        const occasionSet = new Set<string>([
+          'Uso Diario', 'Oficina', 'Noche / Fiesta', 'Cita Romántica', 'Evento Formal', 'Clima Cálido',
+        ]);
+        const concSet = new Set<string>(['Extrait de Parfum', 'Eau de Parfum (EDP)', 'Eau de Toilette (EDT)', 'Eau de Cologne', 'Elixir', 'Body Mist']);
+        const tagSet = new Set<string>(['Best Seller', 'Nuevo Lanzamiento', 'Edición Limitada', 'Larga Duración', 'Nicho', 'Árabe', 'Unisex']);
+        const catSet = new Set<string>();
+        sortedCategories.forEach((c) => addUnique(catSet, c.name));
+
+        for (const p of sheets) {
+          addUnique(brandSet, p.brand);
+          addUnique(familySet, p.olfactoryFamily);
+          addCsv(noteSet, p.topNotes);
+          addCsv(noteSet, p.heartNotes);
+          addCsv(noteSet, p.baseNotes);
+          addCsv(accordSet, p.mainAccords);
+          addCsv(seasonSet, p.recommendedSeason);
+          addCsv(occasionSet, p.usageOccasion);
+          addUnique(concSet, p.concentration);
+          addCsv(tagSet, p.tags);
+          addUnique(catSet, p.category);
+          addCsv(catSet, p.categories);
+        }
+
+        res.json({
+          sheets,
+          collections: sortedCollections,
+          categories: sortedCategories,
+          attributes: sortedAttributes,
+          suggestions: {
+            brands: Array.from(brandSet).sort(),
+            olfactoryFamilies: Array.from(familySet).sort(),
+            notes: Array.from(noteSet).sort(),
+            mainAccords: Array.from(accordSet).sort(),
+            recommendedSeasons: Array.from(seasonSet),
+            usageOccasions: Array.from(occasionSet),
+            concentrations: Array.from(concSet),
+            tags: Array.from(tagSet).sort(),
+            categories: Array.from(catSet).sort(),
+          },
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando fichas de productos') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/product-sheets/:id',
+    requireAuth,
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['fichas_productos.editar', 'productos.editar', 'inventario.crear']
+    ),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('productos', id)) as Product | null;
+        if (!existing) return res.status(404).json({ error: 'Producto no encontrado.' });
+
+        const cleanBody = sanitizeInputValueDeep(req.body || {});
+        // IMPORTANTE: picked excluye estrictamente price, wholesalePrice, creditPrice, cost, stock, minStock, code, taxRate, taxType
+        const allowed = pickAllowedFields<Record<string, any>>(cleanBody, PRODUCT_SHEET_ALLOWED_KEYS);
+        const nowIso = new Date().toISOString();
+
+        // Sincronizar colecciones seleccionadas (por IDs o nombres) sin duplicar el producto
+        const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+        const requestedColRefs: string[] = Array.isArray(cleanBody.collectionIds)
+          ? cleanBody.collectionIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+          : Array.isArray(allowed.collections)
+          ? allowed.collections.map((x: any) => String(x || '').trim()).filter(Boolean)
+          : [];
+        const hasCollectionUpdate =
+          cleanBody.collectionIds !== undefined || allowed.collections !== undefined || allowed.collection !== undefined;
+
+        let syncedCollectionIds: string[] = [];
+        let syncedCollectionNames: string[] = [];
+
+        if (hasCollectionUpdate) {
+          const refLowerSet = new Set(requestedColRefs.map((r) => r.toLowerCase()));
+          if (typeof allowed.collection === 'string' && allowed.collection.trim()) {
+            refLowerSet.add(allowed.collection.trim().toLowerCase());
+          }
+          const matchedColIds = new Set<string>();
+          for (const col of allCollections) {
+            const matches =
+              refLowerSet.has(col.id.toLowerCase()) ||
+              refLowerSet.has(col.name.trim().toLowerCase()) ||
+              refLowerSet.has(col.slug.trim().toLowerCase());
+            const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
+            const currentlyMember = prevIds.includes(id);
+
+            if (matches) {
+              matchedColIds.add(col.id);
+              syncedCollectionIds.push(col.id);
+              syncedCollectionNames.push(col.name);
+              if (!currentlyMember) {
+                await deps.setDocResilient(
+                  'siro_collections',
+                  col.id,
+                  { ...col, productIds: [...prevIds, id], updatedAt: nowIso },
+                  false
+                );
+              }
+            } else if (currentlyMember) {
+              await deps.setDocResilient(
+                'siro_collections',
+                col.id,
+                { ...col, productIds: prevIds.filter((pid) => pid !== id), updatedAt: nowIso },
+                false
+              );
+            }
+          }
+
+          // Incluir colecciones de texto libre si no existían como documento visual
+          for (const rawRef of requestedColRefs) {
+            const matched = allCollections.find(
+              (c) =>
+                c.id === rawRef ||
+                c.name.trim().toLowerCase() === rawRef.toLowerCase() ||
+                c.slug.trim().toLowerCase() === rawRef.toLowerCase()
+            );
+            if (!matched && !matchedColIds.has(rawRef)) {
+              const cleanName = sanitizePlainText(rawRef, 120);
+              if (cleanName && !syncedCollectionNames.includes(cleanName)) {
+                syncedCollectionNames.push(cleanName);
+              }
+            }
+          }
+        } else {
+          const resolved = resolveProductCollections(existing, allCollections);
+          syncedCollectionIds = resolved.collectionIds;
+          syncedCollectionNames = resolved.collectionNames;
+        }
+
+        const nextCatalogStatusRaw = String(
+          allowed.catalogStatus ?? resolveEffectiveCatalogStatus(existing)
+        )
+          .trim()
+          .toLowerCase();
+        const nextCatalogStatus: 'borrador' | 'publicado' | 'archivado' =
+          nextCatalogStatusRaw === 'borrador' || nextCatalogStatusRaw === 'archivado'
+            ? nextCatalogStatusRaw
+            : 'publicado';
+
+        const nextProductStatus =
+          nextCatalogStatus === 'archivado'
+            ? 'archivado'
+            : nextCatalogStatus === 'borrador'
+            ? 'borrador'
+            : Number(existing.stock || 0) > 0
+            ? 'activo'
+            : 'agotado';
+
+        const nextSizeMl =
+          allowed.sizeMl !== undefined || allowed.size !== undefined
+            ? parseSizeMl(
+                typeof allowed.size === 'string' ? allowed.size : existing.size,
+                allowed.sizeMl !== undefined ? allowed.sizeMl : existing.sizeMl
+              )
+            : existing.sizeMl;
+        const nextSizeLabel =
+          allowed.size !== undefined
+            ? sanitizePlainText(String(allowed.size || ''), 60)
+            : nextSizeMl
+            ? `${nextSizeMl} ml`
+            : existing.size;
+
+        const nextCategories =
+          allowed.categories !== undefined || allowed.category !== undefined
+            ? sanitizeStringList(
+                [
+                  allowed.category ?? existing.category,
+                  ...(Array.isArray(allowed.categories) ? allowed.categories : existing.categories || []),
+                ],
+                12,
+                80
+              )
+            : sanitizeStringList(
+                [existing.category, ...(existing.categories || [])],
+                12,
+                80
+              );
+        const primaryCategory =
+          (allowed.category ? sanitizePlainText(String(allowed.category), 120) : '') ||
+          nextCategories[0] ||
+          existing.category ||
+          'Perfumería';
+
+        const gallery =
+          allowed.galleryImages !== undefined
+            ? Array.from(
+                new Set(
+                  (Array.isArray(allowed.galleryImages) ? allowed.galleryImages : [])
+                    .filter((u: any) => typeof u === 'string' && u.trim())
+                    .map((u: string) => u.trim())
+                )
+              ).slice(0, 12)
+            : Array.isArray(existing.galleryImages)
+            ? existing.galleryImages
+            : [];
+
+        const nextMainImage =
+          allowed.mainImage !== undefined
+            ? typeof allowed.mainImage === 'string'
+              ? allowed.mainImage.trim()
+              : ''
+            : existing.mainImage || gallery[0] || '';
+
+        const updated: Product = {
+          ...existing,
+          name:
+            allowed.name !== undefined
+              ? sanitizePlainText(String(allowed.name), 200) || existing.name
+              : existing.name,
+          brand:
+            allowed.brand !== undefined
+              ? sanitizePlainText(String(allowed.brand), 120) || 'SIRO'
+              : existing.brand,
+          gender:
+            allowed.gender !== undefined
+              ? sanitizePlainText(String(allowed.gender), 60)
+              : existing.gender,
+          concentration:
+            allowed.concentration !== undefined
+              ? sanitizePlainText(String(allowed.concentration), 80)
+              : existing.concentration,
+          size: nextSizeLabel,
+          sizeMl: nextSizeMl,
+          description:
+            allowed.description !== undefined
+              ? sanitizePlainText(String(allowed.description), 2500)
+              : existing.description,
+          olfactoryFamily:
+            allowed.olfactoryFamily !== undefined
+              ? sanitizePlainText(String(allowed.olfactoryFamily), 120)
+              : existing.olfactoryFamily,
+          topNotes:
+            allowed.topNotes !== undefined
+              ? sanitizePlainText(String(allowed.topNotes), 400)
+              : existing.topNotes,
+          heartNotes:
+            allowed.heartNotes !== undefined
+              ? sanitizePlainText(String(allowed.heartNotes), 400)
+              : existing.heartNotes,
+          baseNotes:
+            allowed.baseNotes !== undefined
+              ? sanitizePlainText(String(allowed.baseNotes), 400)
+              : existing.baseNotes,
+          mainAccords:
+            allowed.mainAccords !== undefined
+              ? sanitizeStringList(allowed.mainAccords, 16, 60)
+              : existing.mainAccords || [],
+          recommendedSeason:
+            allowed.recommendedSeason !== undefined
+              ? sanitizeStringList(allowed.recommendedSeason, 10, 60)
+              : existing.recommendedSeason || [],
+          usageOccasion:
+            allowed.usageOccasion !== undefined
+              ? sanitizeStringList(allowed.usageOccasion, 12, 60)
+              : existing.usageOccasion || [],
+          category: primaryCategory,
+          categories: nextCategories,
+          collection: syncedCollectionNames[0] || '',
+          collections: syncedCollectionNames,
+          tags:
+            allowed.tags !== undefined
+              ? sanitizeStringList(allowed.tags, 20, 50)
+              : existing.tags || [],
+          mainImage: nextMainImage || undefined,
+          galleryImages: gallery,
+          catalogStatus: nextCatalogStatus,
+          productStatus: nextProductStatus,
+          archivedAt:
+            nextCatalogStatus === 'archivado' ? existing.archivedAt || nowIso : undefined,
+          customAttributes:
+            allowed.customAttributes && typeof allowed.customAttributes === 'object'
+              ? allowed.customAttributes
+              : existing.customAttributes || {},
+          // Campos ERP preservados intactos (sin modificación posible desde la ficha)
+          id,
+          code: existing.code,
+          price: Number(existing.price || 0),
+          wholesalePrice: existing.wholesalePrice,
+          creditPrice: existing.creditPrice,
+          cost: Number(existing.cost || 0),
+          stock: Number(existing.stock || 0),
+          minStock: Number(existing.minStock || 0),
+          taxRate: existing.taxRate,
+          taxType: existing.taxType,
+          bodega: existing.bodega,
+          stockPorBodega: existing.stockPorBodega,
+          updatedAt: nowIso,
+        };
+
+        await deps.setDocResilient('productos', id, updated, false);
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'ACTUALIZAR_FICHA_PRODUCTO',
+          modulo: 'FICHAS_PRODUCTOS',
+          tabla: 'productos',
+          registroId: id,
+          detalle: {
+            name: updated.name,
+            catalogStatus: nextCatalogStatus,
+            collections: syncedCollectionNames,
+          },
+        });
+        emitRealtime('products', 'updated', id, req.user?.email, updated.name);
+        if (hasCollectionUpdate) {
+          emitRealtime('collections', 'updated', id, req.user?.email, updated.name);
+        }
+        res.json({
+          ...updated,
+          collectionIds: syncedCollectionIds,
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error guardando ficha de producto') });
+      }
+    }
+  );
+
+  router.patch(
+    '/siro/product-sheets/:id/status',
+    requireAuth,
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['fichas_productos.publicar', 'fichas_productos.editar', 'productos.editar', 'inventario.crear']
+    ),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('productos', id)) as Product | null;
+        if (!existing) return res.status(404).json({ error: 'Producto no encontrado.' });
+
+        const rawStatus = String(req.body?.catalogStatus || '').trim().toLowerCase();
+        if (!['borrador', 'publicado', 'archivado'].includes(rawStatus)) {
+          return res.status(400).json({ error: 'Estado de publicación inválido. Use borrador, publicado o archivado.' });
+        }
+        const catalogStatus = rawStatus as 'borrador' | 'publicado' | 'archivado';
+        const nowIso = new Date().toISOString();
+        const productStatus =
+          catalogStatus === 'archivado'
+            ? 'archivado'
+            : catalogStatus === 'borrador'
+            ? 'borrador'
+            : Number(existing.stock || 0) > 0
+            ? 'activo'
+            : 'agotado';
+
+        const updated: Product = {
+          ...existing,
+          catalogStatus,
+          productStatus,
+          archivedAt: catalogStatus === 'archivado' ? existing.archivedAt || nowIso : undefined,
+          updatedAt: nowIso,
+        };
+        await deps.setDocResilient('productos', id, updated, false);
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'CAMBIAR_ESTADO_PUBLICACION_FICHA',
+          modulo: 'FICHAS_PRODUCTOS',
+          tabla: 'productos',
+          registroId: id,
+          detalle: { name: updated.name, catalogStatus },
+        });
+        emitRealtime('products', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cambiando estado de publicación') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 3. ESPACIOS DE ALMACENAMIENTO E INVENTARIO TRANSACCIONAL
+  // ===========================================================================
+  router.get(
+    '/siro/spaces',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.ver', 'productos.ver', 'ventas.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const spaces = (await deps.getCollectionData('bodegas')) as Bodega[];
+        res.json({ spaces });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo espacios de almacenamiento') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/spaces',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'inventario.ajustes']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const name = sanitizePlainText(b.name || b.nombre || '', 120);
+        if (!name) return res.status(400).json({ error: 'El nombre del espacio es obligatorio.' });
+        const id = String(b.id || `bod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const space: Bodega = {
+          id,
+          code: sanitizePlainText(b.code || b.codigo || `ESP-${String(Date.now()).slice(-4)}`, 40),
+          name,
+          description: sanitizePlainText(b.description || b.descripcion || '', 400),
+          location: sanitizePlainText(b.location || b.ubicacion || '', 200),
+          manager: sanitizePlainText(b.manager || '', 120),
+          capacity: Math.max(0, Number(b.capacity ?? 0)),
+          isDefault: Boolean(b.isDefault),
+          status: ['Activa', 'Inactiva', 'Mantenimiento'].includes(String(b.status))
+            ? (b.status as Bodega['status'])
+            : 'Activa',
+        };
+        await deps.setDocResilient('bodegas', id, space, false);
+        emitRealtime('spaces', 'created', id, req.user?.email, space.name);
+        res.status(201).json(space);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando espacio') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/spaces/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'inventario.ajustes']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('bodegas', id)) as Bodega | null;
+        if (!existing) return res.status(404).json({ error: 'Espacio de almacenamiento no encontrado.' });
+        const b = sanitizeInputValueDeep(req.body || {});
+        const updated: Bodega = {
+          ...existing,
+          code: b.code !== undefined ? sanitizePlainText(b.code, 40) : existing.code,
+          name: b.name !== undefined ? sanitizePlainText(b.name, 120) : existing.name,
+          description: b.description !== undefined ? sanitizePlainText(b.description, 400) : existing.description,
+          location: b.location !== undefined ? sanitizePlainText(b.location, 200) : existing.location,
+          manager: b.manager !== undefined ? sanitizePlainText(b.manager, 120) : existing.manager,
+          capacity: b.capacity !== undefined ? Math.max(0, Number(b.capacity)) : existing.capacity,
+          status: ['Activa', 'Inactiva', 'Mantenimiento'].includes(String(b.status))
+            ? (b.status as Bodega['status'])
+            : existing.status,
+          isDefault: b.isDefault !== undefined ? Boolean(b.isDefault) : existing.isDefault,
+        };
+        await deps.setDocResilient('bodegas', id, updated, false);
+        emitRealtime('spaces', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando espacio') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/spaces/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'inventario.ajustes']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('bodegas', id);
+        emitRealtime('spaces', 'deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando espacio') });
+      }
+    }
+  );
+
+  /**
+   * Transactional inventory movement: entrada, salida, ajuste, danado_perdida, traslado.
+   * Never allows stock to drop below 0.
+   */
+  router.post(
+    '/siro/inventory/adjust',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.ajustes', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const productId = String(b.productId || '').trim();
+        const type = String(b.type || 'ajuste').trim().toLowerCase();
+        const quantity = Number(b.quantity);
+        const reason = sanitizePlainText(b.reason || 'Ajuste operativo', 120);
+        const notes = sanitizePlainText(b.notes || '', 300);
+        const targetSpace = b.targetSpace ? sanitizePlainText(b.targetSpace, 120) : undefined;
+
+        if (!productId) return res.status(400).json({ error: 'Debe seleccionar un producto.' });
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          return res.status(400).json({ error: 'La cantidad debe ser estrictamente mayor a 0.' });
+        }
+        if (!['entrada', 'salida', 'ajuste_positivo', 'ajuste_negativo', 'danado', 'perdida', 'traslado'].includes(type)) {
+          return res.status(400).json({ error: 'Tipo de movimiento de inventario inválido.' });
+        }
+
+        const result = await withInventoryLock(async () => {
+          const pool = deps.getPool();
+          const nowIso = new Date().toISOString();
+          const actor = req.user?.email || 'ADMIN';
+          let product = (await deps.getDocResilient('productos', productId)) as Product | null;
+          if (!product) {
+            throw new Error('Producto no encontrado en inventario.');
+          }
+
+          const currentStock = Number(product.stock || 0);
+          const isDecrement = type === 'salida' || type === 'ajuste_negativo' || type === 'danado' || type === 'perdida';
+          let nextStock = currentStock;
+
+          if (type === 'entrada' || type === 'ajuste_positivo') {
+            nextStock = Number((currentStock + quantity).toFixed(2));
+          } else if (isDecrement) {
+            if (currentStock < quantity) {
+              throw new Error(
+                `Stock insuficiente para ${product.name}. Disponible: ${currentStock}, solicitado: ${quantity}.`
+              );
+            }
+            nextStock = Number((currentStock - quantity).toFixed(2));
+          } else if (type === 'traslado') {
+            if (!targetSpace) throw new Error('Debe especificar el espacio de destino para trasladar.');
+            nextStock = currentStock; // Total stock stays equal while space changes
+          }
+
+          if (pool) {
+            const client = await pool.connect();
+            try {
+              await client.query('BEGIN');
+              const rowRes = await client.query(
+                `SELECT id, stock_actual FROM public.productos WHERE source_id = $1 OR id::text = $1 FOR UPDATE LIMIT 1`,
+                [productId]
+              );
+              if (rowRes.rows?.[0]) {
+                const dbStock = Number(rowRes.rows[0].stock_actual || 0);
+                if (isDecrement && dbStock < quantity) {
+                  throw new Error(`Stock insuficiente en base de datos (${dbStock}).`);
+                }
+                const dbNext =
+                  type === 'entrada' || type === 'ajuste_positivo'
+                    ? Number((dbStock + quantity).toFixed(2))
+                    : isDecrement
+                    ? Number((dbStock - quantity).toFixed(2))
+                    : dbStock;
+                await client.query(
+                  `UPDATE public.productos SET stock_actual = $1, bodega = $2, updated_at = NOW() WHERE id = $3`,
+                  [dbNext, targetSpace || product.bodega || 'Bodega Principal', rowRes.rows[0].id]
+                );
+                nextStock = dbNext;
+              }
+              await client.query('COMMIT');
+            } catch (err) {
+              await client.query('ROLLBACK').catch(() => {});
+              throw err;
+            } finally {
+              client.release();
+            }
+          }
+
+          const updatedProduct: Product = {
+            ...product,
+            stock: nextStock,
+            bodega: targetSpace || product.bodega,
+            productStatus:
+              product.productStatus === 'archivado'
+                ? 'archivado'
+                : nextStock <= 0
+                ? 'agotado'
+                : 'activo',
+            updatedAt: nowIso,
+          };
+          await deps.setDocResilient('productos', product.id, updatedProduct, false);
+
+          const movType: InventoryMovement['type'] =
+            type === 'entrada' || type === 'ajuste_positivo'
+              ? 'entrada'
+              : type === 'traslado'
+              ? 'ajuste_entrada'
+              : 'salida';
+          const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+          const unitCost = Number(product.cost || 0);
+          const movDoc: InventoryMovement = {
+            id: movId,
+            productId: product.id,
+            productCode: product.code,
+            productName: product.name,
+            type: movType,
+            quantity,
+            previousStock: currentStock,
+            newStock: nextStock,
+            unitCost,
+            totalValue: Number((quantity * unitCost).toFixed(2)),
+            concept:
+              type === 'traslado'
+                ? `Traslado hacia ${targetSpace}${notes ? ` · ${notes}` : ''}`
+                : `${reason}${notes ? ` · ${notes}` : ''}`,
+            reference: `INV-${String(Date.now()).slice(-6)}`,
+            user: actor,
+            date: nowIso,
+            bodegaNombre: targetSpace || product.bodega,
+          };
+          await deps.setDocResilient('movimientos_inventario', movId, movDoc, false);
+
+          if (type !== 'entrada') {
+            const adjId = `adj_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+            const adjDoc: InventoryAdjustment = {
+              id: adjId,
+              code: `AJ-${String(Date.now()).slice(-6)}`,
+              date: nowIso,
+              productId: product.id,
+              productCode: product.code,
+              productName: product.name,
+              type: type === 'ajuste_positivo' ? 'entrada' : 'salida',
+              reason: (type === 'danado' ? 'dañado' : type === 'perdida' ? 'perdida' : 'otro') as InventoryAdjustment['reason'],
+              quantity,
+              unitCost,
+              totalCost: Number((quantity * unitCost).toFixed(2)),
+              notes: `${reason}${notes ? ` · ${notes}` : ''}`,
+              user: actor,
+            };
+            await deps.setDocResilient('ajustes_inventario', adjId, adjDoc, false);
+          }
+
+          return { product: updatedProduct, movement: movDoc };
+        });
+
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: `INVENTARIO_${type.toUpperCase()}`,
+          modulo: 'INVENTARIO',
+          tabla: 'productos',
+          registroId: productId,
+          detalle: { quantity, reason, newStock: result.product.stock },
+        });
+        emitRealtime('inventory', 'adjusted', productId, req.user?.email, result.product.name);
+        emitRealtime('products', 'updated', productId, req.user?.email, result.product.name);
+        res.json(result);
+      } catch (e: any) {
+        const msg = e?.message || 'Error ajustando inventario';
+        const status = /insuficiente|no encontrado|inválido|especificar/i.test(msg) ? 400 : 500;
+        res.status(status).json({ error: status === 400 ? msg : safeServerErrorMessage(e, msg) });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 4. COLECCIONES VISUALES
+  // ===========================================================================
+  router.get(
+    '/siro/collections',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.ver', 'inventario.ver', 'productos.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const collections = ((await deps.getCollectionData('siro_collections')) as SiroCollection[]).sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        res.json({ collections });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando colecciones') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/collections',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const name = sanitizePlainText(b.name || '', 140);
+        if (!name) return res.status(400).json({ error: 'El nombre de la colección es obligatorio.' });
+
+        const existing = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+        const id = String(b.id || `scol_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const nowIso = new Date().toISOString();
+        const colDoc: SiroCollection = {
+          id,
+          name,
+          slug: slugify(b.slug || name) || id,
+          description: sanitizePlainText(b.description || '', 1000),
+          coverImage: typeof b.coverImage === 'string' ? b.coverImage : '',
+          category: b.category ? sanitizePlainText(b.category, 100) : '',
+          displayOrder:
+            b.displayOrder !== undefined ? Number(b.displayOrder) : existing.length,
+          isActive: b.isActive === undefined ? true : Boolean(b.isActive),
+          productIds: Array.isArray(b.productIds)
+            ? Array.from(new Set(b.productIds.map((x: any) => String(x))))
+            : [],
+          visualConfig: b.visualConfig && typeof b.visualConfig === 'object' ? b.visualConfig : {},
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await deps.setDocResilient('siro_collections', id, colDoc, false);
+        emitRealtime('collections', 'created', id, req.user?.email, colDoc.name);
+        res.status(201).json(colDoc);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando colección') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/collections/reorder',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const orderedIds: string[] = Array.isArray(req.body?.orderedIds)
+          ? req.body.orderedIds.map((x: any) => String(x))
+          : [];
+        const existing = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+        const map = new Map(existing.map((c) => [c.id, c]));
+        const nowIso = new Date().toISOString();
+
+        for (let i = 0; i < orderedIds.length; i++) {
+          const item = map.get(orderedIds[i]);
+          if (item) {
+            await deps.setDocResilient(
+              'siro_collections',
+              item.id,
+              { ...item, displayOrder: i, updatedAt: nowIso },
+              false
+            );
+          }
+        }
+        emitRealtime('collections', 'reordered', undefined, req.user?.email);
+        const updated = ((await deps.getCollectionData('siro_collections')) as SiroCollection[]).sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        res.json({ collections: updated });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error reordenando colecciones') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/collections/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_collections', id)) as SiroCollection | null;
+        if (!existing) return res.status(404).json({ error: 'Colección no encontrada.' });
+        const b = sanitizeInputValueDeep(req.body || {});
+        const updated: SiroCollection = {
+          ...existing,
+          name: b.name !== undefined ? sanitizePlainText(b.name, 140) : existing.name,
+          slug: b.slug !== undefined ? slugify(b.slug) : existing.slug,
+          description: b.description !== undefined ? sanitizePlainText(b.description, 1000) : existing.description,
+          coverImage: b.coverImage !== undefined ? String(b.coverImage || '') : existing.coverImage,
+          category: b.category !== undefined ? sanitizePlainText(b.category, 100) : existing.category,
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.displayOrder,
+          isActive: b.isActive !== undefined ? Boolean(b.isActive) : existing.isActive,
+          productIds: Array.isArray(b.productIds)
+            ? Array.from(new Set(b.productIds.map((x: any) => String(x))))
+            : existing.productIds,
+          visualConfig:
+            b.visualConfig && typeof b.visualConfig === 'object' ? b.visualConfig : existing.visualConfig,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('siro_collections', id, updated, false);
+        emitRealtime('collections', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando colección') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/collections/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('siro_collections', id);
+        emitRealtime('collections', 'deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando colección') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 5. ATRIBUTOS DINÁMICOS Y CATEGORÍAS
+  // ===========================================================================
+  router.get(
+    '/siro/attributes',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.ver', 'inventario.ver', 'productos.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const attributes = ((await deps.getCollectionData('siro_attributes')) as SiroAttribute[]).sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        res.json({ attributes });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando atributos') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/attributes',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const name = sanitizePlainText(b.name || '', 120);
+        if (!name) return res.status(400).json({ error: 'El nombre del atributo es obligatorio.' });
+        const fieldType = String(b.fieldType || 'texto').trim();
+        if (!VALID_ATTR_TYPES.has(fieldType)) {
+          return res.status(400).json({ error: 'Tipo de atributo inválido.' });
+        }
+
+        const existing = (await deps.getCollectionData('siro_attributes')) as SiroAttribute[];
+        const id = String(b.id || `sattr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const key = slugify(b.key || name).replace(/-/g, '_') || id;
+        const nowIso = new Date().toISOString();
+        const attrDoc: SiroAttribute = {
+          id,
+          name,
+          key,
+          fieldType: fieldType as SiroAttribute['fieldType'],
+          required: Boolean(b.required),
+          options: Array.isArray(b.options)
+            ? b.options.map((o: any) => sanitizePlainText(String(o), 100)).filter(Boolean)
+            : [],
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.length,
+          isActive: b.isActive === undefined ? true : Boolean(b.isActive),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await deps.setDocResilient('siro_attributes', id, attrDoc, false);
+        emitRealtime('attributes', 'created', id, req.user?.email, attrDoc.name);
+        res.status(201).json(attrDoc);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando atributo') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/attributes/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_attributes', id)) as SiroAttribute | null;
+        if (!existing) return res.status(404).json({ error: 'Atributo no encontrado.' });
+        const b = sanitizeInputValueDeep(req.body || {});
+        const nextType = b.fieldType !== undefined ? String(b.fieldType) : existing.fieldType;
+        if (!VALID_ATTR_TYPES.has(nextType)) {
+          return res.status(400).json({ error: 'Tipo de atributo inválido.' });
+        }
+        const updated: SiroAttribute = {
+          ...existing,
+          name: b.name !== undefined ? sanitizePlainText(b.name, 120) : existing.name,
+          key: b.key !== undefined ? slugify(b.key).replace(/-/g, '_') : existing.key,
+          fieldType: nextType as SiroAttribute['fieldType'],
+          required: b.required !== undefined ? Boolean(b.required) : existing.required,
+          options: Array.isArray(b.options)
+            ? b.options.map((o: any) => sanitizePlainText(String(o), 100)).filter(Boolean)
+            : existing.options,
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.displayOrder,
+          isActive: b.isActive !== undefined ? Boolean(b.isActive) : existing.isActive,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('siro_attributes', id, updated, false);
+        emitRealtime('attributes', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando atributo') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/attributes/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('siro_attributes', id);
+        emitRealtime('attributes', 'deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando atributo') });
+      }
+    }
+  );
+
+  router.get(
+    '/siro/categories',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.ver', 'inventario.ver', 'productos.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const categories = ((await deps.getCollectionData('siro_categories')) as SiroCategory[]).sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        res.json({ categories });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando categorías') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/categories',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const name = sanitizePlainText(b.name || '', 120);
+        if (!name) return res.status(400).json({ error: 'El nombre de la categoría es obligatorio.' });
+        const existing = (await deps.getCollectionData('siro_categories')) as SiroCategory[];
+        const id = String(b.id || `scat_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const nowIso = new Date().toISOString();
+        const catDoc: SiroCategory = {
+          id,
+          name,
+          slug: slugify(b.slug || name) || id,
+          description: b.description ? sanitizePlainText(b.description, 400) : '',
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.length,
+          isActive: b.isActive === undefined ? true : Boolean(b.isActive),
+          parentId: b.parentId ? String(b.parentId) : undefined,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await deps.setDocResilient('siro_categories', id, catDoc, false);
+        emitRealtime('categories', 'created', id, req.user?.email, catDoc.name);
+        res.status(201).json(catDoc);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando categoría') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/categories/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_categories', id)) as SiroCategory | null;
+        if (!existing) return res.status(404).json({ error: 'Categoría no encontrada.' });
+        const b = sanitizeInputValueDeep(req.body || {});
+        const updated: SiroCategory = {
+          ...existing,
+          name: b.name !== undefined ? sanitizePlainText(b.name, 120) : existing.name,
+          slug: b.slug !== undefined ? slugify(b.slug) : existing.slug,
+          description: b.description !== undefined ? sanitizePlainText(b.description, 400) : existing.description,
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.displayOrder,
+          isActive: b.isActive !== undefined ? Boolean(b.isActive) : existing.isActive,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('siro_categories', id, updated, false);
+        emitRealtime('categories', 'updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando categoría') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/categories/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['atributos.editar', 'inventario.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('siro_categories', id);
+        emitRealtime('categories', 'deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando categoría') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 6. SIRO CLUB (CÓDIGOS, PREMIOS, PROBABILIDADES, ESTADÍSTICAS, CANJE ATÓMICO)
+  // ===========================================================================
+  router.get(
+    '/siro/club/codes',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'ventas.ver']),
+    async (req: AuthRequest, res) => {
+      try {
+        let codes = (await deps.getCollectionData('siro_club_codes')) as SiroClubCode[];
+        const statusFilter = String(req.query.status || '').trim().toUpperCase();
+        const q = String(req.query.q || '').trim().toUpperCase();
+        codes = codes.map((c) => ({ ...c, status: computeEffectiveCodeStatus(c) }));
+        if (statusFilter && statusFilter !== 'TODOS') {
+          codes = codes.filter((c) => c.status === statusFilter);
+        }
+        if (q) {
+          codes = codes.filter(
+            (c) =>
+              c.code.toUpperCase().includes(q) ||
+              String(c.prizeName || '').toUpperCase().includes(q) ||
+              String(c.batchId || '').toUpperCase().includes(q) ||
+              String(c.orderRef || '').toUpperCase().includes(q)
+          );
+        }
+        codes.sort((a, b) => Date.parse(b.issuedAt || '') - Date.parse(a.issuedAt || ''));
+        res.json({ codes, total: codes.length });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error listando códigos SIRO CLUB') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/codes/generate',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.codigos', 'siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const quantity = Number(b.quantity ?? 1);
+        const result = await generateClubCodes(storeAdapter, {
+          quantity,
+          expiresAt: b.expiresAt ? String(b.expiresAt) : undefined,
+          channel: b.channel ? String(b.channel) : 'TIENDA_FISICA',
+          notes: b.notes ? String(b.notes) : undefined,
+          actor: req.user?.email || 'ADMIN',
+        });
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'GENERAR_CODIGOS_SIRO_CLUB',
+          modulo: 'SIRO_CLUB',
+          tabla: 'siro_club_codes',
+          registroId: result.batchId,
+          detalle: { quantity: result.codes.length, batchId: result.batchId },
+        });
+        emitRealtime('siro_club', 'codes_generated', result.batchId, req.user?.email);
+        res.status(201).json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'Error generando códigos SIRO CLUB' });
+      }
+    }
+  );
+
+  router.patch(
+    '/siro/club/codes/:id/deactivate',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.codigos']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_club_codes', id)) as SiroClubCode | null;
+        if (!existing) return res.status(404).json({ error: 'Código no encontrado.' });
+        if (existing.status === 'UTILIZADO') {
+          return res.status(400).json({ error: 'No se puede desactivar un código ya canjeado.' });
+        }
+        const nowIso = new Date().toISOString();
+        const updated: SiroClubCode = {
+          ...existing,
+          status: 'DESACTIVADO',
+          history: [
+            ...(Array.isArray(existing.history) ? existing.history : []),
+            {
+              at: nowIso,
+              action: 'DESACTIVADO',
+              actor: req.user?.email || 'ADMIN',
+              details: sanitizePlainText(req.body?.reason || 'Desactivado manualmente', 160),
+            },
+          ],
+        };
+        await deps.setDocResilient('siro_club_codes', id, updated, false);
+        emitRealtime('siro_club', 'code_deactivated', id, req.user?.email, updated.code);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error desactivando código') });
+      }
+    }
+  );
+
+  router.get(
+    '/siro/club/codes/export.csv',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'reportes.exportar']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const codes = (await deps.getCollectionData('siro_club_codes')) as SiroClubCode[];
+        const csv = exportCodesToCsv(codes);
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="siro-club-codigos.csv"');
+        res.send('\uFEFF' + csv);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error exportando códigos CSV') });
+      }
+    }
+  );
+
+  router.get(
+    '/siro/club/prizes',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'ventas.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const prizes = ((await deps.getCollectionData('siro_club_prizes')) as SiroClubPrize[]).sort(
+          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        );
+        res.json({ prizes });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error listando premios SIRO CLUB') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/prizes',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const name = sanitizePlainText(b.name || '', 120);
+        if (!name) return res.status(400).json({ error: 'El nombre del premio es obligatorio.' });
+
+        const existing = (await deps.getCollectionData('siro_club_prizes')) as SiroClubPrize[];
+        const id = String(b.id || `sprize_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+        const nowIso = new Date().toISOString();
+        const prize: SiroClubPrize = {
+          id,
+          name,
+          description: sanitizePlainText(b.description || '', 400),
+          prizeType: [
+            'descuento_porcentaje',
+            'descuento_fijo',
+            'producto_gratis',
+            'muestra_gratis',
+            'envio_gratis',
+            'regalo_especial',
+            'sin_premio',
+            'otro',
+          ].includes(String(b.prizeType))
+            ? (b.prizeType as SiroClubPrize['prizeType'])
+            : 'descuento_porcentaje',
+          discountPercent: Math.max(0, Math.min(100, Number(b.discountPercent ?? 0))),
+          imageOrIcon: sanitizePlainText(b.imageOrIcon || 'gift', 300),
+          probability: Math.max(0, Math.min(100, Number(b.probability ?? 0))),
+          availableQty: Math.max(0, Math.floor(Number(b.availableQty ?? 100))),
+          claimedQty: Math.max(0, Math.floor(Number(b.claimedQty ?? 0))),
+          status: b.status === 'INACTIVO' ? 'INACTIVO' : 'ACTIVO',
+          startsAt: b.startsAt ? String(b.startsAt) : undefined,
+          endsAt: b.endsAt ? String(b.endsAt) : undefined,
+          displayOrder: b.displayOrder !== undefined ? Number(b.displayOrder) : existing.length,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await deps.setDocResilient('siro_club_prizes', id, prize, false);
+        emitRealtime('siro_club', 'prize_created', id, req.user?.email, prize.name);
+        res.status(201).json(prize);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando premio') });
+      }
+    }
+  );
+
+  router.put(
+    '/siro/club/prizes/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_club_prizes', id)) as SiroClubPrize | null;
+        if (!existing) return res.status(404).json({ error: 'Premio no encontrado.' });
+        const b = sanitizeInputValueDeep(req.body || {});
+        const updated: SiroClubPrize = {
+          ...existing,
+          name: b.name !== undefined ? sanitizePlainText(b.name, 120) : existing.name,
+          description: b.description !== undefined ? sanitizePlainText(b.description, 400) : existing.description,
+          prizeType: b.prizeType !== undefined ? b.prizeType : existing.prizeType,
+          discountPercent:
+            b.discountPercent !== undefined
+              ? Math.max(0, Math.min(100, Number(b.discountPercent)))
+              : existing.discountPercent,
+          imageOrIcon: b.imageOrIcon !== undefined ? String(b.imageOrIcon || '') : existing.imageOrIcon,
+          probability:
+            b.probability !== undefined
+              ? Math.max(0, Math.min(100, Number(b.probability)))
+              : existing.probability,
+          availableQty:
+            b.availableQty !== undefined ? Math.max(0, Math.floor(Number(b.availableQty))) : existing.availableQty,
+          status: b.status === 'INACTIVO' ? 'INACTIVO' : b.status === 'ACTIVO' ? 'ACTIVO' : existing.status,
+          startsAt: b.startsAt !== undefined ? (b.startsAt ? String(b.startsAt) : undefined) : existing.startsAt,
+          endsAt: b.endsAt !== undefined ? (b.endsAt ? String(b.endsAt) : undefined) : existing.endsAt,
+          updatedAt: new Date().toISOString(),
+        };
+        await deps.setDocResilient('siro_club_prizes', id, updated, false);
+        emitRealtime('siro_club', 'prize_updated', id, req.user?.email, updated.name);
+        res.json(updated);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando premio') });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/club/prizes/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = String(req.params.id);
+        await deps.deleteDocResilient('siro_club_prizes', id);
+        emitRealtime('siro_club', 'prize_deleted', id, req.user?.email);
+        res.json({ ok: true, id });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando premio') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/probabilities/save',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.probabilidades', 'siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const allocations = Array.isArray(req.body?.allocations) ? req.body.allocations : [];
+        const result = await validateAndSaveProbabilities(storeAdapter, {
+          allocations,
+          label: req.body?.label,
+          notes: req.body?.notes,
+          actor: req.user?.email || 'ADMIN',
+        });
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'ACTUALIZAR_PROBABILIDADES_SIRO_CLUB',
+          modulo: 'SIRO_CLUB',
+          tabla: 'siro_club_probability_versions',
+          registroId: result.version.id,
+          detalle: { versionNumber: result.version.versionNumber },
+        });
+        emitRealtime('siro_club', 'probabilities_saved', result.version.id, req.user?.email);
+        res.json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'Error guardando probabilidades' });
+      }
+    }
+  );
+
+  router.get(
+    '/siro/club/probabilities/versions',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'siro_club.probabilidades']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const versions = (await deps.getCollectionData('siro_club_probability_versions')).sort(
+          (a: any, b: any) => Number(b.versionNumber || 0) - Number(a.versionNumber || 0)
+        );
+        res.json({ versions });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error listando versiones de probabilidad') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/probabilities/restore/:id',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.probabilidades']),
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await restoreProbabilityVersion(
+          storeAdapter,
+          String(req.params.id),
+          req.user?.email || 'ADMIN'
+        );
+        emitRealtime('siro_club', 'probabilities_restored', result.version.id, req.user?.email);
+        res.json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'Error restaurando versión de probabilidad' });
+      }
+    }
+  );
+
+  router.get(
+    '/siro/club/stats',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'reportes.ver']),
+    async (_req: AuthRequest, res) => {
+      try {
+        const [codes, prizes, activations] = await Promise.all([
+          deps.getCollectionData('siro_club_codes'),
+          deps.getCollectionData('siro_club_prizes'),
+          deps.getCollectionData('siro_club_activations'),
+        ]);
+        const stats = computeSiroClubStats(codes as SiroClubCode[], prizes as SiroClubPrize[]);
+        res.json({
+          stats,
+          recentActivations: activations
+            .sort((a: any, b: any) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+            .slice(0, 50),
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error calculando estadísticas SIRO CLUB') });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/validate',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.ver', 'siro_club.canjear', 'ventas.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await validateClubCode(storeAdapter, String(req.body?.code || ''), {
+          ipAddress: req.ip,
+          actor: req.user?.email || 'ADMIN',
+        });
+        res.json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'Error validando código' });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/spin',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.canjear', 'siro_club.codigos']),
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await executeAtomicSpin(storeAdapter, String(req.body?.code || ''), {
+          ipAddress: req.ip,
+          actor: req.user?.email || 'ADMIN',
+        });
+        emitRealtime('siro_club', 'spun', result.code.id, req.user?.email, result.code.code);
+        res.json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'No se pudo girar la ruleta con este código' });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/redeem',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.canjear', 'ventas.crear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const result = await executeAtomicRedeem(storeAdapter, {
+          code: String(req.body?.code || ''),
+          orderRef: req.body?.orderRef ? String(req.body.orderRef) : undefined,
+          saleSubtotal: req.body?.saleSubtotal !== undefined ? Number(req.body.saleSubtotal) : undefined,
+          actor: req.user?.email || 'ADMIN',
+          ipAddress: req.ip,
+        });
+        emitRealtime('siro_club', 'redeemed', result.code.id, req.user?.email, result.code.code);
+        res.json(result);
+      } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'No se pudo canjear el código' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 7. DEVOLUCIONES CON REGLA DE ESTADO DE PRODUCTO + VENTAS SIRO
+  // ===========================================================================
+  router.post(
+    '/siro/returns',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['ventas.notas', 'ventas.anular', 'inventario.ajustes']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const invoiceId = String(b.invoiceId || '').trim();
+        const condition = String(b.condition || 'sellable').toLowerCase(); // 'sellable' | 'damaged'
+        const reason = sanitizePlainText(b.reason || 'Devolución de cliente', 240);
+        const items: Array<{ productId: string; quantity: number; price?: number }> = Array.isArray(b.items)
+          ? b.items
+          : [];
+        if (!invoiceId) return res.status(400).json({ error: 'Debe especificar la venta o factura origen.' });
+        if (items.length === 0) return res.status(400).json({ error: 'Debe indicar al menos un producto devuelto.' });
+
+        const invoice = (await deps.getDocResilient('ventas', invoiceId)) as Invoice | null;
+        if (!invoice) return res.status(404).json({ error: 'Venta origen no encontrada.' });
+
+        const nowIso = new Date().toISOString();
+        const actor = req.user?.email || 'ADMIN';
+        let totalRefund = 0;
+
+        for (const it of items) {
+          const qty = Math.max(0, Number(it.quantity || 0));
+          if (qty <= 0) continue;
+          const prod = (await deps.getDocResilient('productos', String(it.productId))) as Product | null;
+          if (!prod) continue;
+          const unitPrice = Number(it.price ?? prod.price ?? 0);
+          totalRefund += qty * unitPrice;
+
+          if (condition === 'sellable') {
+            const nextStock = Number((Number(prod.stock || 0) + qty).toFixed(2));
+            await deps.setDocResilient(
+              'productos',
+              prod.id,
+              {
+                ...prod,
+                stock: nextStock,
+                productStatus: prod.productStatus === 'archivado' ? 'archivado' : 'activo',
+                updatedAt: nowIso,
+              },
+              false
+            );
+            const movId = `mov_ret_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+            await deps.setDocResilient('movimientos_inventario', movId, {
+              id: movId,
+              productId: prod.id,
+              productCode: prod.code,
+              productName: prod.name,
+              type: 'entrada',
+              quantity: qty,
+              previousStock: Number(prod.stock || 0),
+              newStock: nextStock,
+              unitCost: Number(prod.cost || 0),
+              totalValue: Number((qty * Number(prod.cost || 0)).toFixed(2)),
+              concept: `Devolución vendible (${invoice.number || invoice.id}): ${reason}`,
+              reference: invoice.number || invoice.id,
+              user: actor,
+              date: nowIso,
+            });
+          } else {
+            // Damaged return: do not restock sellable shelf, record loss/damaged adjustment
+            const adjId = `adj_ret_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+            await deps.setDocResilient('ajustes_inventario', adjId, {
+              id: adjId,
+              code: `DEV-DAN-${String(Date.now()).slice(-5)}`,
+              date: nowIso,
+              productId: prod.id,
+              productCode: prod.code,
+              productName: prod.name,
+              type: 'salida',
+              reason: 'dañado',
+              quantity: qty,
+              unitCost: Number(prod.cost || 0),
+              totalCost: Number((qty * Number(prod.cost || 0)).toFixed(2)),
+              notes: `Devolución por producto dañado (${invoice.number || invoice.id}): ${reason}`,
+              user: actor,
+            });
+          }
+        }
+
+        const noteId = `nc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        const noteDoc = {
+          id: noteId,
+          number: `NC-${String(Date.now()).slice(-6)}`,
+          type: 'credito',
+          date: nowIso,
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number || invoice.id,
+          client: invoice.client || { id: 'cli-generic', name: 'Consumidor Final', ruc: 'CF' },
+          reason,
+          items,
+          subtotal: Number(totalRefund.toFixed(2)),
+          taxTotal: 0,
+          total: Number(totalRefund.toFixed(2)),
+          restockInventory: condition === 'sellable',
+          condition,
+          status: 'activa',
+        };
+        await deps.setDocResilient('notas_credito_debito', noteId, noteDoc, false);
+
+        emitRealtime('returns', 'created', noteId, actor);
+        emitRealtime('inventory', 'updated', undefined, actor);
+        emitRealtime('products', 'updated', undefined, actor);
+        res.status(201).json(noteDoc);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error procesando devolución') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 8. DASHBOARD & REPORTES EN TIEMPO REAL DESDE BASE DE DATOS
+  // ===========================================================================
+  router.get(
+    '/siro/dashboard/summary',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['dashboard.ver', 'reportes.ver', 'ventas.ver']),
+    async (req: AuthRequest, res) => {
+      try {
+        const [products, invoices, movements, clubCodes, clubPrizes] = await Promise.all([
+          deps.getCollectionData('productos') as Promise<Product[]>,
+          deps.getCollectionData('ventas') as Promise<Invoice[]>,
+          deps.getCollectionData('movimientos_inventario') as Promise<InventoryMovement[]>,
+          deps.getCollectionData('siro_club_codes') as Promise<SiroClubCode[]>,
+          deps.getCollectionData('siro_club_prizes') as Promise<SiroClubPrize[]>,
+        ]);
+
+        const fromMs = req.query.from ? Date.parse(String(req.query.from)) : NaN;
+        const toMs = req.query.to ? Date.parse(String(req.query.to) + 'T23:59:59.999Z') : NaN;
+
+        const now = new Date();
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const startOfWeek = startOfDay - 6 * 86400000;
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+        const validSales = invoices.filter(
+          (inv) => inv.status !== 'anulada' && inv.status !== 'temporal' && inv.documentType !== 'proforma'
+        );
+
+        const filteredSales = validSales.filter((inv) => {
+          const ts = Date.parse(inv.date || '');
+          if (!Number.isFinite(ts)) return true;
+          if (Number.isFinite(fromMs) && ts < fromMs) return false;
+          if (Number.isFinite(toMs) && ts > toMs) return false;
+          return true;
+        });
+
+        let dailySales = 0;
+        let weeklySales = 0;
+        let monthlySales = 0;
+        let totalRevenue = 0;
+        let totalCost = 0;
+
+        const productSalesMap = new Map<string, { productId: string; name: string; quantity: number; revenue: number }>();
+
+        for (const inv of validSales) {
+          const ts = Date.parse(inv.date || '');
+          const amt = Number(inv.total || 0);
+          if (Number.isFinite(ts)) {
+            if (ts >= startOfDay) dailySales += amt;
+            if (ts >= startOfWeek) weeklySales += amt;
+            if (ts >= startOfMonth) monthlySales += amt;
+          }
+        }
+
+        for (const inv of filteredSales) {
+          totalRevenue += Number(inv.total || 0);
+          let invCost = Number(inv.costoTotalVenta || 0);
+          if (Array.isArray(inv.items)) {
+            for (const it of inv.items) {
+              const pid = String(it.productId || it.code || it.name || 'item');
+              const cur = productSalesMap.get(pid) || {
+                productId: pid,
+                name: String(it.name || 'Producto'),
+                quantity: 0,
+                revenue: 0,
+              };
+              const qty = Number(it.quantity || 0);
+              const sub = Number(it.subtotal ?? qty * Number(it.price || 0));
+              cur.quantity += qty;
+              cur.revenue += sub;
+              productSalesMap.set(pid, cur);
+              if (invCost === 0) {
+                const matchedProd = products.find((p) => p.id === it.productId || p.code === it.code);
+                invCost += qty * Number(matchedProd?.cost || 0);
+              }
+            }
+          }
+          totalCost += invCost;
+        }
+
+        const activeProducts = products.filter((p) => (p.productStatus || 'activo') !== 'archivado');
+        const outOfStockProducts = activeProducts.filter((p) => Number(p.stock || 0) <= 0);
+        const lowStockProducts = activeProducts.filter(
+          (p) => Number(p.stock || 0) > 0 && Number(p.stock || 0) <= Number(p.minStock || 5)
+        );
+        const availableProducts = activeProducts.filter((p) => Number(p.stock || 0) > 0);
+
+        const topProducts = Array.from(productSalesMap.values())
+          .sort((a, b) => b.revenue - a.revenue)
+          .slice(0, 8);
+
+        const recentMovements = [...movements]
+          .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
+          .slice(0, 12);
+
+        const clubStats = computeSiroClubStats(clubCodes, clubPrizes);
+
+        res.json({
+          metrics: {
+            dailySales: Number(dailySales.toFixed(2)),
+            weeklySales: Number(weeklySales.toFixed(2)),
+            monthlySales: Number(monthlySales.toFixed(2)),
+            totalRevenue: Number(totalRevenue.toFixed(2)),
+            totalProfit: Number((totalRevenue - totalCost).toFixed(2)),
+            registeredProductsCount: activeProducts.length,
+            availableProductsCount: availableProducts.length,
+            lowStockCount: lowStockProducts.length,
+            outOfStockCount: outOfStockProducts.length,
+          },
+          topProducts,
+          recentMovements,
+          clubStats,
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando resumen de panel SIRO') });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 9. API EXTERNA PARA CATÁLOGO DIGITAL SIRO (/api/catalog/v1/*)
+  //    Nunca expone precios de costo internos ni información privada contable.
+  // ===========================================================================
+  router.get('/catalog/v1/products', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const [products, collections] = await Promise.all([
+        deps.getCollectionData('productos') as Promise<Product[]>,
+        deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+      ]);
+      const categoryFilter = String(req.query.category || '').trim().toLowerCase();
+      const collectionFilter = String(req.query.collection || '').trim().toLowerCase();
+      const tagFilter = String(req.query.tag || '').trim().toLowerCase();
+      const published = products
+        .filter((p) => resolveEffectiveCatalogStatus(p) === 'publicado')
+        .map((p) => formatCatalogPublicProduct(p, collections))
+        .filter((p) =>
+          !categoryFilter
+            ? true
+            : p.categories.some((c) => c.toLowerCase() === categoryFilter)
+        )
+        .filter((p) =>
+          !collectionFilter
+            ? true
+            : p.collections.some((c) => c.toLowerCase() === collectionFilter) ||
+              p.collectionIds.some((cid) => cid.toLowerCase() === collectionFilter)
+        )
+        .filter((p) =>
+          !tagFilter ? true : p.tags.some((t) => t.toLowerCase() === tagFilter)
+        );
+      res.json({ products: published, count: published.length });
+    } catch (e: any) {
+      res.status(500).json({ error: safeServerErrorMessage(e, 'Error exponiendo catálogo de perfumes') });
+    }
+  });
+
+  router.get('/catalog/v1/products/:id', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const id = String(req.params.id);
+      const [product, collections] = await Promise.all([
+        deps.getDocResilient('productos', id) as Promise<Product | null>,
+        deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+      ]);
+      if (!product || resolveEffectiveCatalogStatus(product) !== 'publicado') {
+        return res.status(404).json({ error: 'Producto no disponible en el catálogo público.' });
+      }
+      res.json({ product: formatCatalogPublicProduct(product, collections) });
+    } catch (e: any) {
+      res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo detalle de perfume') });
+    }
+  });
+
+  router.get('/catalog/v1/collections', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const [collections, products] = await Promise.all([
+        deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+        deps.getCollectionData('productos') as Promise<Product[]>,
+      ]);
+      const prodMap = new Map(products.map((p) => [p.id, p]));
+      const active = collections
+        .filter((c) => c.isActive)
+        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0))
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          description: c.description,
+          coverImage: c.coverImage || null,
+          category: c.category || null,
+          displayOrder: c.displayOrder,
+          visualConfig: c.visualConfig || {},
+          products: (c.productIds || [])
+            .map((pid) => prodMap.get(pid))
+            .filter((p): p is Product => Boolean(p && resolveEffectiveCatalogStatus(p) === 'publicado'))
+            .map((p) => formatCatalogPublicProduct(p, collections)),
+        }));
+      res.json({ collections: active, count: active.length });
+    } catch (e: any) {
+      res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo colecciones públicas') });
+    }
+  });
+
+  router.get('/catalog/v1/categories', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const categories = ((await deps.getCollectionData('siro_categories')) as SiroCategory[])
+        .filter((c) => c.isActive)
+        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+      res.json({ categories });
+    } catch (e: any) {
+      res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo categorías públicas') });
+    }
+  });
+
+  router.get('/catalog/v1/attributes', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const attributes = ((await deps.getCollectionData('siro_attributes')) as SiroAttribute[])
+        .filter((a) => a.isActive)
+        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+      res.json({ attributes });
+    } catch (e: any) {
+      res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo atributos públicos') });
+    }
+  });
+
+  router.post('/catalog/v1/club/validate', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const result = await validateClubCode(storeAdapter, normalizeSiroCode(String(req.body?.code || '')), {
+        ipAddress: req.ip,
+        actor: 'CATALOGO_DIGITAL',
+      });
+      res.json({
+        valid: result.valid,
+        reason: result.reason,
+        status: result.effectiveStatus,
+        code: result.code
+          ? {
+              code: result.code.code,
+              status: result.code.status,
+              prizeName: result.code.prizeName,
+              prizeType: result.code.prizeType,
+              discountPercent: result.code.discountPercent,
+              expiresAt: result.code.expiresAt,
+            }
+          : null,
+      });
+    } catch (e: any) {
+      res.status(400).json({ error: e?.message || 'Código inválido' });
+    }
+  });
+
+  router.post('/catalog/v1/club/spin', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const result = await executeAtomicSpin(storeAdapter, String(req.body?.code || ''), {
+        ipAddress: req.ip,
+        actor: 'CATALOGO_DIGITAL',
+      });
+      emitRealtime('siro_club', 'spun', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      res.json({
+        ok: true,
+        code: result.code.code,
+        status: result.code.status,
+        prize: {
+          id: result.prize.id,
+          name: result.prize.name,
+          description: result.prize.description,
+          prizeType: result.prize.prizeType,
+          discountPercent: result.prize.discountPercent,
+          imageOrIcon: result.prize.imageOrIcon,
+        },
+      });
+    } catch (e: any) {
+      res.status(400).json({ error: e?.message || 'No se pudo procesar el giro de ruleta' });
+    }
+  });
+
+  router.post('/catalog/v1/club/redeem', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const result = await executeAtomicRedeem(storeAdapter, {
+        code: String(req.body?.code || ''),
+        orderRef: req.body?.orderRef ? String(req.body.orderRef) : undefined,
+        saleSubtotal: req.body?.saleSubtotal !== undefined ? Number(req.body.saleSubtotal) : undefined,
+        actor: 'CATALOGO_DIGITAL',
+        ipAddress: req.ip,
+      });
+      emitRealtime('siro_club', 'redeemed', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      res.json({
+        ok: true,
+        code: result.code.code,
+        status: result.code.status,
+        prizeName: result.code.prizeName,
+        discountPercent: result.code.discountPercent,
+        discountAmount: result.discountAmount,
+      });
+    } catch (e: any) {
+      res.status(400).json({ error: e?.message || 'No se pudo canjear el código' });
+    }
+  });
+
+  return router;
+}

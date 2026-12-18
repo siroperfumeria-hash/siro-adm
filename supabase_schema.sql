@@ -1,0 +1,1364 @@
+-- =============================================================================
+-- SIGMA ERP (NICARAGUA · RÉGIMEN CUOTA FIJA) — ESQUEMA SQL LIMPIO PARA SUPABASE
+-- =============================================================================
+-- Versión de migración: 20261215193000_siro_admin_perfumes_and_club
+-- Arquitectura: 100% Relacional PostgreSQL / Supabase (50 tablas activas reales)
+-- Sincronizado 1:1 con src/db/schema.ts, src/db/initDb.ts y postgresRelationalSync.ts
+--
+-- Cómo ejecutar en Supabase:
+--   1. Abre tu proyecto en Supabase -> SQL Editor -> New query
+--   2. Pega y ejecuta este script completo (100% idempotente y seguro)
+--   3. Qué hace automáticamente:
+--      - Elimina las 13 tablas obsoletas o sin uso (sin afectar datos activos)
+--      - Crea/actualiza las 43 tablas reales usadas por los módulos activos
+--      - Limpia columnas heredadas obsoletas (asiento_id) y agrega beneficiario + extra_json
+--      - Crea todos los índices de rendimiento, source_id y candados anti-duplicados
+--      - Siembra las 19 categorías financieras oficiales (incluyendo Ganancia/Pérdida Cambiaria) y períodos mensuales
+--      - Activa RLS y revoca permisos directos de anon/authenticated en public.*
+-- =============================================================================
+
+BEGIN;
+
+-- =============================================================================
+-- 0. LIMPIEZA SEGURA DE TABLAS OBSOLETAS / DESCARTADAS (13 TABLAS)
+-- =============================================================================
+-- 7 tablas legadas de partida doble / almacenamiento documental anterior
+DROP TABLE IF EXISTS public.lineas_asiento CASCADE;
+DROP TABLE IF EXISTS public.idempotency_keys CASCADE;
+DROP TABLE IF EXISTS public.asientos_contables CASCADE;
+DROP TABLE IF EXISTS public.secuencias_contables CASCADE;
+DROP TABLE IF EXISTS public.cuentas_contables CASCADE;
+DROP TABLE IF EXISTS public.app_documents CASCADE;
+DROP TABLE IF EXISTS public.users CASCADE;
+
+-- 6 tablas sin uso real en la aplicación activa (Cuota Fija Nicaragua)
+--   ventas_temporales      : el POS guarda ventas en espera solo en localStorage
+--   presupuestos           : los presupuestos viven en centros_costos y categorias_gastos
+--   activos_fijos          : módulo deshabilitado en V1 Cuota Fija
+--   depreciaciones_activos : módulo deshabilitado en V1 Cuota Fija
+--   tributos               : los pagos tributarios se registran en movimientos_financieros
+--   borradores_tributarios : el borrador Cuota Fija se calcula en tiempo real
+DROP TABLE IF EXISTS public.ventas_temporales CASCADE;
+DROP TABLE IF EXISTS public.presupuestos CASCADE;
+DROP TABLE IF EXISTS public.depreciaciones_activos CASCADE;
+DROP TABLE IF EXISTS public.activos_fijos CASCADE;
+DROP TABLE IF EXISTS public.tributos CASCADE;
+DROP TABLE IF EXISTS public.borradores_tributarios CASCADE;
+
+-- =============================================================================
+-- 1. CONTROL DE MIGRACIONES Y SEGURIDAD (2 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.sigma_schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.system_users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL CHECK (role IN ('ADMINISTRADOR', 'CONTADOR', 'CAJERO', 'AUDITOR', 'RRHH', 'BODEGA')),
+  status TEXT NOT NULL DEFAULT 'Activo' CHECK (status IN ('Activo', 'Inactivo')),
+  salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  pin_salt TEXT,
+  pin_hash TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  last_login TIMESTAMP,
+  permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  module_permissions JSONB,
+  function_permissions JSONB
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_users_role_status ON public.system_users (role, status);
+
+-- =============================================================================
+-- 2. CONTABILIDAD SIMPLIFICADA · LIBRO DE OPERACIONES CUOTA FIJA (4 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.categorias_financieras (
+  id TEXT PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  descripcion TEXT,
+  es_sistema BOOLEAN NOT NULL DEFAULT FALSE,
+  activa BOOLEAN NOT NULL DEFAULT TRUE,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cat_fin_tipo_activa ON public.categorias_financieras (tipo, activa);
+
+CREATE TABLE IF NOT EXISTS public.movimientos_financieros (
+  id TEXT PRIMARY KEY,
+  numero TEXT NOT NULL UNIQUE,
+  fecha DATE NOT NULL,
+  periodo TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  categoria_id TEXT NOT NULL REFERENCES public.categorias_financieras(id),
+  categoria_nombre TEXT NOT NULL,
+  concepto TEXT NOT NULL,
+  monto NUMERIC(14, 2) NOT NULL,
+  moneda TEXT NOT NULL DEFAULT 'NIO',
+  medio_pago TEXT NOT NULL DEFAULT 'CAJA',
+  cuenta_bancaria_id TEXT,
+  cuenta_bancaria_nombre TEXT,
+  tercero_nombre TEXT,
+  tercero_ruc TEXT,
+  modulo_origen TEXT NOT NULL DEFAULT 'MANUAL',
+  referencia_id TEXT,
+  estado TEXT NOT NULL DEFAULT 'ACTIVO',
+  motivo_anulacion TEXT,
+  fecha_anulacion TIMESTAMP,
+  anulado_por TEXT,
+  usuario TEXT NOT NULL DEFAULT 'SISTEMA',
+  notas TEXT,
+  partidas_json JSONB,
+  es_traslado_interno BOOLEAN NOT NULL DEFAULT FALSE,
+  extra_json JSONB,
+  creado_en TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_mov_fin_periodo_fecha ON public.movimientos_financieros (periodo, fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_mov_fin_tipo_estado ON public.movimientos_financieros (tipo, estado);
+CREATE INDEX IF NOT EXISTS idx_mov_fin_referencia ON public.movimientos_financieros (modulo_origen, referencia_id);
+
+CREATE TABLE IF NOT EXISTS public.periodos_contables (
+  id SERIAL PRIMARY KEY,
+  periodo TEXT NOT NULL UNIQUE,
+  mes INTEGER NOT NULL,
+  anio INTEGER NOT NULL,
+  estado TEXT NOT NULL DEFAULT 'ABIERTO',
+  fecha_cierre TIMESTAMP,
+  cerrado_por TEXT,
+  notas TEXT,
+  creado_por TEXT,
+  reabierto_por TEXT,
+  motivo_reapertura TEXT,
+  snapshot_cierre JSONB,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_periodos_contables_anio_mes ON public.periodos_contables (anio, mes);
+
+CREATE TABLE IF NOT EXISTS public.retenciones_fiscales (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_comprobante TEXT NOT NULL UNIQUE,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  periodo TEXT,
+  tipo TEXT NOT NULL,
+  documento_referencia TEXT,
+  proveedor_cliente TEXT NOT NULL,
+  ruc_cedula TEXT,
+  base_imponible NUMERIC(14, 2) NOT NULL,
+  tipo_retencion TEXT NOT NULL,
+  porcentaje NUMERIC(6, 2) NOT NULL,
+  monto_retenido NUMERIC(14, 2) NOT NULL,
+  concepto TEXT,
+  notas TEXT,
+  estado TEXT DEFAULT 'EMITIDO',
+  creado_por TEXT DEFAULT 'ADMINISTRADOR',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_retenciones_fiscales_source_id ON public.retenciones_fiscales (source_id);
+CREATE INDEX IF NOT EXISTS idx_retenciones_fiscales_fecha ON public.retenciones_fiscales (fecha DESC);
+
+-- =============================================================================
+-- 3. CATÁLOGOS BASE E INVENTARIO (6 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.clientes (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT,
+  ruc_dni TEXT NOT NULL,
+  razon_social TEXT NOT NULL,
+  nombre_comercial TEXT,
+  email TEXT,
+  telefono TEXT,
+  direccion TEXT,
+  ciudad TEXT,
+  tipo_cuenta TEXT DEFAULT 'Contado',
+  limite_credito NUMERIC(12, 2) DEFAULT 0.00,
+  saldo_cxc NUMERIC(12, 2) DEFAULT 0.00,
+  notas TEXT,
+  estado TEXT DEFAULT 'ACTIVO',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clientes_source_id ON public.clientes (source_id);
+CREATE INDEX IF NOT EXISTS idx_clientes_ruc_dni ON public.clientes (ruc_dni);
+
+CREATE TABLE IF NOT EXISTS public.proveedores (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT,
+  ruc_dni TEXT NOT NULL,
+  razon_social TEXT NOT NULL,
+  nombre_comercial TEXT,
+  contacto TEXT,
+  email TEXT,
+  telefono TEXT,
+  direccion TEXT,
+  tipo_cuenta TEXT DEFAULT 'Contado',
+  tipo_proveedor TEXT DEFAULT 'Proveedor',
+  categoria_fiscal TEXT,
+  dias_credito INTEGER DEFAULT 0,
+  banco_enc TEXT,
+  cuenta_bancaria_enc TEXT,
+  saldo_cxp NUMERIC(12, 2) DEFAULT 0.00,
+  notas TEXT,
+  estado TEXT DEFAULT 'ACTIVO',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_proveedores_source_id ON public.proveedores (source_id);
+CREATE INDEX IF NOT EXISTS idx_proveedores_ruc_dni ON public.proveedores (ruc_dni);
+
+CREATE TABLE IF NOT EXISTS public.bodegas (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  ubicacion TEXT,
+  descripcion TEXT,
+  encargado TEXT,
+  es_principal BOOLEAN DEFAULT FALSE,
+  estado TEXT DEFAULT 'Activa',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bodegas_source_id ON public.bodegas (source_id);
+
+CREATE TABLE IF NOT EXISTS public.productos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL UNIQUE,
+  nombre TEXT NOT NULL,
+  categoria TEXT DEFAULT 'General',
+  subcategoria TEXT,
+  marca TEXT,
+  unidad TEXT DEFAULT 'UND',
+  bodega TEXT,
+  precio_venta NUMERIC(12, 2) NOT NULL,
+  precio_mayoreo NUMERIC(12, 2) DEFAULT 0.00,
+  precio_credito NUMERIC(12, 2) DEFAULT 0.00,
+  costo_unitario NUMERIC(12, 2) NOT NULL,
+  tipo_impuesto TEXT DEFAULT 'sin_iva',
+  tasa_impuesto NUMERIC(6, 2) DEFAULT 0.00,
+  stock_actual NUMERIC(12, 2) DEFAULT 0.00,
+  stock_minimo NUMERIC(12, 2) DEFAULT 5.00,
+  stock_maximo NUMERIC(12, 2) DEFAULT 500.00,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_productos_source_id ON public.productos (source_id);
+
+CREATE TABLE IF NOT EXISTS public.movimientos_inventario (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  producto_id INTEGER REFERENCES public.productos(id) ON DELETE SET NULL,
+  producto_codigo TEXT,
+  producto_nombre TEXT,
+  tipo TEXT NOT NULL,
+  cantidad NUMERIC(12, 2) NOT NULL,
+  stock_anterior NUMERIC(12, 2),
+  stock_nuevo NUMERIC(12, 2),
+  costo_unitario NUMERIC(12, 2) NOT NULL,
+  total NUMERIC(12, 2) NOT NULL,
+  concepto TEXT,
+  referencia TEXT,
+  bodega_nombre TEXT,
+  usuario TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_movimientos_inventario_source_id ON public.movimientos_inventario (source_id);
+CREATE INDEX IF NOT EXISTS idx_movimientos_inventario_producto_fecha ON public.movimientos_inventario (producto_id, fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.ajustes_inventario (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  producto_id INTEGER REFERENCES public.productos(id) ON DELETE SET NULL,
+  producto_codigo TEXT,
+  producto_nombre TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  motivo TEXT NOT NULL,
+  cantidad NUMERIC(12, 2) NOT NULL,
+  costo_unitario NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  costo_total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  bodega_nombre TEXT,
+  notas TEXT,
+  usuario TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ajustes_inventario_source_id ON public.ajustes_inventario (source_id);
+CREATE INDEX IF NOT EXISTS idx_ajustes_inventario_fecha ON public.ajustes_inventario (fecha DESC);
+
+-- =============================================================================
+-- 4. VENTAS Y COMPRAS (6 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.ventas (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_factura TEXT NOT NULL UNIQUE,
+  cliente_id INTEGER REFERENCES public.clientes(id) ON DELETE SET NULL,
+  cliente_nombre TEXT NOT NULL,
+  cliente_ruc TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  fecha_vencimiento TIMESTAMP,
+  subtotal NUMERIC(12, 2) NOT NULL,
+  igv NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  descuento_total NUMERIC(12, 2) DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL,
+  monto_pagado NUMERIC(12, 2) DEFAULT 0.00,
+  costo_total_venta NUMERIC(12, 2) DEFAULT 0.00,
+  termino_pago TEXT DEFAULT 'Contado',
+  estado_pago TEXT DEFAULT 'PAGADO',
+  metodo_pago TEXT DEFAULT 'EFECTIVO',
+  tipo_documento TEXT DEFAULT 'factura',
+  vendedor TEXT,
+  notas TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ventas_source_id ON public.ventas (source_id);
+CREATE INDEX IF NOT EXISTS idx_ventas_fecha ON public.ventas (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_ventas_cliente_id ON public.ventas (cliente_id);
+
+CREATE TABLE IF NOT EXISTS public.detalle_ventas (
+  id SERIAL PRIMARY KEY,
+  venta_id INTEGER NOT NULL REFERENCES public.ventas(id) ON DELETE CASCADE,
+  producto_id INTEGER REFERENCES public.productos(id) ON DELETE SET NULL,
+  producto_codigo TEXT,
+  producto_nombre TEXT NOT NULL,
+  unidad TEXT,
+  cantidad NUMERIC(12, 2) NOT NULL,
+  precio_unitario NUMERIC(12, 2) NOT NULL,
+  descuento_pct NUMERIC(6, 2) DEFAULT 0.00,
+  subtotal NUMERIC(12, 2) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_detalle_ventas_venta_id ON public.detalle_ventas (venta_id);
+
+CREATE TABLE IF NOT EXISTS public.notas_credito_debito (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  factura_id TEXT,
+  numero_factura TEXT,
+  tercero_nombre TEXT NOT NULL,
+  tercero_ruc TEXT,
+  motivo TEXT NOT NULL,
+  subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  impuesto NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  reingresa_inventario BOOLEAN DEFAULT FALSE,
+  origen_fondos TEXT,
+  estado TEXT NOT NULL DEFAULT 'activa',
+  notas TEXT,
+  items_json JSONB,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notas_credito_debito_source_id ON public.notas_credito_debito (source_id);
+CREATE INDEX IF NOT EXISTS idx_notas_credito_debito_fecha ON public.notas_credito_debito (fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.compras (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_factura TEXT NOT NULL,
+  numero_orden TEXT,
+  proveedor_id INTEGER REFERENCES public.proveedores(id) ON DELETE SET NULL,
+  proveedor_nombre TEXT NOT NULL,
+  proveedor_ruc TEXT,
+  bodega TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  fecha_vencimiento TIMESTAMP,
+  subtotal NUMERIC(12, 2) NOT NULL,
+  igv NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  descuento_total NUMERIC(12, 2) DEFAULT 0.00,
+  total_retenciones NUMERIC(12, 2) DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL,
+  neto_a_pagar NUMERIC(12, 2) DEFAULT 0.00,
+  estado_pago TEXT DEFAULT 'PAGADO',
+  metodo_pago TEXT DEFAULT 'EFECTIVO',
+  notas TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_compras_source_id ON public.compras (source_id);
+CREATE INDEX IF NOT EXISTS idx_compras_fecha ON public.compras (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_compras_proveedor_id ON public.compras (proveedor_id);
+
+CREATE TABLE IF NOT EXISTS public.detalle_compras (
+  id SERIAL PRIMARY KEY,
+  compra_id INTEGER NOT NULL REFERENCES public.compras(id) ON DELETE CASCADE,
+  producto_id INTEGER REFERENCES public.productos(id) ON DELETE SET NULL,
+  producto_codigo TEXT,
+  producto_nombre TEXT NOT NULL,
+  unidad TEXT,
+  cantidad NUMERIC(12, 2) NOT NULL,
+  precio_unitario NUMERIC(12, 2) NOT NULL,
+  subtotal NUMERIC(12, 2) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_detalle_compras_compra_id ON public.detalle_compras (compra_id);
+
+CREATE TABLE IF NOT EXISTS public.ordenes_compra (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_orden TEXT NOT NULL,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  fecha_entrega_esperada TIMESTAMP,
+  proveedor_id INTEGER REFERENCES public.proveedores(id) ON DELETE SET NULL,
+  proveedor_nombre TEXT NOT NULL,
+  proveedor_ruc TEXT,
+  subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  impuesto NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  estado TEXT NOT NULL DEFAULT 'borrador',
+  tipo_pago TEXT,
+  bodega TEXT,
+  comprador TEXT,
+  notas TEXT,
+  items_json JSONB,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ordenes_compra_source_id ON public.ordenes_compra (source_id);
+CREATE INDEX IF NOT EXISTS idx_ordenes_compra_fecha ON public.ordenes_compra (fecha DESC);
+
+-- =============================================================================
+-- 5. GASTOS OPERATIVOS Y PRESUPUESTO POR ÁREA (4 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.gastos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  categoria TEXT NOT NULL,
+  subcategoria TEXT,
+  centro_costo TEXT,
+  concepto TEXT NOT NULL,
+  monto NUMERIC(12, 2) NOT NULL,
+  igv NUMERIC(12, 2) DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL,
+  proveedor TEXT,
+  proveedor_ruc TEXT,
+  tipo_comprobante TEXT,
+  comprobante TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  metodo_pago TEXT DEFAULT 'EFECTIVO',
+  moneda TEXT DEFAULT 'NIO',
+  estado TEXT DEFAULT 'APROBADO',
+  notas TEXT,
+  creado_por TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gastos_source_id ON public.gastos (source_id);
+CREATE INDEX IF NOT EXISTS idx_gastos_fecha ON public.gastos (fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.centros_costos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  departamento TEXT,
+  responsable TEXT,
+  presupuesto_mensual NUMERIC(12, 2) DEFAULT 0.00,
+  presupuesto_anual NUMERIC(12, 2) DEFAULT 0.00,
+  descripcion TEXT,
+  estado TEXT DEFAULT 'Activo',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_centros_costos_source_id ON public.centros_costos (source_id);
+
+CREATE TABLE IF NOT EXISTS public.categorias_gastos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  tipo_gasto TEXT DEFAULT 'Operativo',
+  presupuesto_mensual NUMERIC(12, 2) DEFAULT 0.00,
+  descripcion TEXT,
+  estado TEXT DEFAULT 'Activa',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_categorias_gastos_source_id ON public.categorias_gastos (source_id);
+
+CREATE TABLE IF NOT EXISTS public.tipos_documento_gastos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  prefijo TEXT,
+  requiere_numero BOOLEAN DEFAULT FALSE,
+  aplica_iva BOOLEAN DEFAULT FALSE,
+  aplica_retencion BOOLEAN DEFAULT FALSE,
+  descripcion TEXT,
+  estado TEXT DEFAULT 'Activo',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tipos_documento_gastos_source_id ON public.tipos_documento_gastos (source_id);
+
+-- =============================================================================
+-- 6. RECURSOS HUMANOS Y PLANILLA (9 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.departamentos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  nombre TEXT NOT NULL,
+  responsable TEXT,
+  descripcion TEXT,
+  presupuesto_anual NUMERIC(12, 2) DEFAULT 0.00,
+  estado TEXT DEFAULT 'Activo',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_departamentos_source_id ON public.departamentos (source_id);
+
+CREATE TABLE IF NOT EXISTS public.puestos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL,
+  titulo TEXT NOT NULL,
+  departamento TEXT,
+  salario_min NUMERIC(12, 2) DEFAULT 0.00,
+  salario_max NUMERIC(12, 2) DEFAULT 0.00,
+  nivel_requerido TEXT,
+  descripcion TEXT,
+  estado TEXT DEFAULT 'Activo',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_puestos_source_id ON public.puestos (source_id);
+
+CREATE TABLE IF NOT EXISTS public.personal (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo_empleado TEXT,
+  dni_enc TEXT NOT NULL,
+  nombres TEXT NOT NULL,
+  apellidos TEXT NOT NULL,
+  cargo TEXT NOT NULL,
+  departamento TEXT DEFAULT 'Operaciones',
+  salario_base_enc TEXT NOT NULL,
+  periodo_pago TEXT DEFAULT 'Mensual',
+  fecha_ingreso TEXT NOT NULL,
+  telefono TEXT,
+  email TEXT,
+  tipo_contrato TEXT,
+  estado TEXT DEFAULT 'ACTIVO',
+  cta_bancaria_enc TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_personal_source_id ON public.personal (source_id);
+
+CREATE TABLE IF NOT EXISTS public.planillas (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  periodo TEXT NOT NULL,
+  tipo_periodo TEXT DEFAULT 'MENSUAL',
+  fecha_proceso TIMESTAMP NOT NULL DEFAULT NOW(),
+  total_remuneraciones NUMERIC(12, 2) NOT NULL,
+  total_inss_laboral NUMERIC(12, 2) DEFAULT 0.00,
+  total_inss_patronal NUMERIC(12, 2) DEFAULT 0.00,
+  total_inatec NUMERIC(12, 2) DEFAULT 0.00,
+  total_ir NUMERIC(12, 2) DEFAULT 0.00,
+  total_deducciones NUMERIC(12, 2) NOT NULL,
+  total_aportes NUMERIC(12, 2) NOT NULL,
+  neto_pagar NUMERIC(12, 2) NOT NULL,
+  origen_fondos TEXT,
+  estado TEXT DEFAULT 'PROCESADO',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_planillas_source_id ON public.planillas (source_id);
+CREATE INDEX IF NOT EXISTS idx_planillas_periodo ON public.planillas (periodo);
+
+CREATE TABLE IF NOT EXISTS public.detalle_planilla (
+  id SERIAL PRIMARY KEY,
+  planilla_id INTEGER NOT NULL REFERENCES public.planillas(id) ON DELETE CASCADE,
+  empleado_id INTEGER REFERENCES public.personal(id) ON DELETE SET NULL,
+  empleado_nombre TEXT NOT NULL,
+  cargo TEXT,
+  departamento TEXT,
+  salario_base NUMERIC(12, 2) NOT NULL,
+  bonificaciones NUMERIC(12, 2) DEFAULT 0.00,
+  inss_laboral NUMERIC(12, 2) DEFAULT 0.00,
+  inss_patronal NUMERIC(12, 2) DEFAULT 0.00,
+  inatec NUMERIC(12, 2) DEFAULT 0.00,
+  impuesto_renta NUMERIC(12, 2) DEFAULT 0.00,
+  otras_deducciones NUMERIC(12, 2) DEFAULT 0.00,
+  neto NUMERIC(12, 2) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_detalle_planilla_planilla_id ON public.detalle_planilla (planilla_id);
+
+CREATE TABLE IF NOT EXISTS public.asistencia (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  empleado_id INTEGER REFERENCES public.personal(id) ON DELETE SET NULL,
+  empleado_nombre TEXT NOT NULL,
+  fecha DATE NOT NULL,
+  hora_entrada TEXT,
+  hora_salida TEXT,
+  estado TEXT NOT NULL DEFAULT 'Presente',
+  horas_extras NUMERIC(6, 2) DEFAULT 0.00,
+  minutos_tardanza INTEGER DEFAULT 0,
+  observacion TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asistencia_source_id ON public.asistencia (source_id);
+CREATE INDEX IF NOT EXISTS idx_asistencia_fecha ON public.asistencia (fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.vacaciones (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  empleado_id INTEGER REFERENCES public.personal(id) ON DELETE SET NULL,
+  empleado_nombre TEXT NOT NULL,
+  dias_solicitados NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
+  fecha_inicio DATE,
+  fecha_fin DATE,
+  fecha_retorno DATE,
+  estado TEXT NOT NULL DEFAULT 'Pendiente',
+  observacion TEXT,
+  fecha_solicitud TIMESTAMP DEFAULT NOW(),
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_vacaciones_source_id ON public.vacaciones (source_id);
+
+CREATE TABLE IF NOT EXISTS public.liquidaciones (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  empleado_id INTEGER REFERENCES public.personal(id) ON DELETE SET NULL,
+  empleado_nombre TEXT NOT NULL,
+  cargo TEXT,
+  departamento TEXT,
+  fecha_ingreso TEXT,
+  fecha_salida TEXT,
+  motivo_salida TEXT,
+  salario_mensual NUMERIC(12, 2) DEFAULT 0.00,
+  indemnizacion NUMERIC(12, 2) DEFAULT 0.00,
+  vacaciones_truncas NUMERIC(12, 2) DEFAULT 0.00,
+  aguinaldo_trunco NUMERIC(12, 2) DEFAULT 0.00,
+  monto_total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  deducciones NUMERIC(12, 2) DEFAULT 0.00,
+  monto_neto NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  origen_fondos TEXT,
+  estado TEXT NOT NULL DEFAULT 'Borrador',
+  fecha_calculo TIMESTAMP DEFAULT NOW(),
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_liquidaciones_source_id ON public.liquidaciones (source_id);
+
+CREATE TABLE IF NOT EXISTS public.aguinaldos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  periodo_anio TEXT NOT NULL,
+  empleado_id INTEGER REFERENCES public.personal(id) ON DELETE SET NULL,
+  empleado_nombre TEXT NOT NULL,
+  fecha_ingreso TEXT,
+  meses_trabajados NUMERIC(6, 2) DEFAULT 0.00,
+  salario_promedio NUMERIC(12, 2) DEFAULT 0.00,
+  monto_aguinaldo NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  origen_fondos TEXT,
+  estado TEXT NOT NULL DEFAULT 'Calculado',
+  fecha_pago TIMESTAMP,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_aguinaldos_source_id ON public.aguinaldos (source_id);
+
+-- =============================================================================
+-- 7. CARTERA · CUENTAS POR COBRAR Y POR PAGAR (4 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.cuentas_por_cobrar (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_factura TEXT,
+  venta_id INTEGER REFERENCES public.ventas(id) ON DELETE SET NULL,
+  cliente_id INTEGER REFERENCES public.clientes(id) ON DELETE SET NULL,
+  cliente_nombre TEXT NOT NULL,
+  cliente_ruc TEXT,
+  fecha_emision TIMESTAMP NOT NULL DEFAULT NOW(),
+  fecha_vencimiento TIMESTAMP NOT NULL,
+  monto_total NUMERIC(12, 2) NOT NULL,
+  monto_pagado NUMERIC(12, 2) DEFAULT 0.00,
+  saldo_pendiente NUMERIC(12, 2) NOT NULL,
+  estado TEXT DEFAULT 'PENDIENTE',
+  extra_json JSONB,
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cuentas_por_cobrar_source_id ON public.cuentas_por_cobrar (source_id);
+CREATE INDEX IF NOT EXISTS idx_cxc_estado_vencimiento ON public.cuentas_por_cobrar (estado, fecha_vencimiento);
+
+CREATE TABLE IF NOT EXISTS public.pagos_cxc (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  cxc_id INTEGER REFERENCES public.cuentas_por_cobrar(id) ON DELETE CASCADE,
+  numero_factura TEXT,
+  cliente_nombre TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  monto NUMERIC(12, 2) NOT NULL,
+  tipo TEXT DEFAULT 'abono',
+  metodo_pago TEXT NOT NULL,
+  referencia TEXT,
+  notas TEXT,
+  cuenta_bancaria_id TEXT,
+  cuenta_bancaria_nombre TEXT,
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pagos_cxc_source_id ON public.pagos_cxc (source_id);
+CREATE INDEX IF NOT EXISTS idx_pagos_cxc_cxc_id ON public.pagos_cxc (cxc_id);
+
+CREATE TABLE IF NOT EXISTS public.cuentas_por_pagar (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  numero_factura TEXT,
+  compra_id INTEGER REFERENCES public.compras(id) ON DELETE SET NULL,
+  proveedor_id INTEGER REFERENCES public.proveedores(id) ON DELETE SET NULL,
+  proveedor_nombre TEXT NOT NULL,
+  proveedor_ruc TEXT,
+  fecha_emision TIMESTAMP NOT NULL DEFAULT NOW(),
+  fecha_vencimiento TIMESTAMP NOT NULL,
+  monto_total NUMERIC(12, 2) NOT NULL,
+  monto_pagado NUMERIC(12, 2) DEFAULT 0.00,
+  saldo_pendiente NUMERIC(12, 2) NOT NULL,
+  estado TEXT DEFAULT 'PENDIENTE',
+  extra_json JSONB,
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cuentas_por_pagar_source_id ON public.cuentas_por_pagar (source_id);
+CREATE INDEX IF NOT EXISTS idx_cxp_estado_vencimiento ON public.cuentas_por_pagar (estado, fecha_vencimiento);
+
+CREATE TABLE IF NOT EXISTS public.pagos_cxp (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  cxp_id INTEGER REFERENCES public.cuentas_por_pagar(id) ON DELETE CASCADE,
+  numero_factura TEXT,
+  proveedor_nombre TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  monto NUMERIC(12, 2) NOT NULL,
+  tipo TEXT DEFAULT 'abono',
+  metodo_pago TEXT NOT NULL,
+  referencia TEXT,
+  notas TEXT,
+  cuenta_bancaria_id TEXT,
+  cuenta_bancaria_nombre TEXT,
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_pagos_cxp_source_id ON public.pagos_cxp (source_id);
+CREATE INDEX IF NOT EXISTS idx_pagos_cxp_cxp_id ON public.pagos_cxp (cxp_id);
+
+-- =============================================================================
+-- 8. TESORERÍA · CAJA Y BANCOS (5 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.cajas (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT NOT NULL UNIQUE,
+  nombre TEXT NOT NULL,
+  cajero TEXT NOT NULL,
+  saldo_inicial NUMERIC(12, 2) DEFAULT 0.00,
+  saldo_actual NUMERIC(12, 2) DEFAULT 0.00,
+  estado TEXT DEFAULT 'ABIERTA',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cajas_source_id ON public.cajas (source_id);
+
+CREATE TABLE IF NOT EXISTS public.movimientos_caja (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  caja_id INTEGER REFERENCES public.cajas(id) ON DELETE SET NULL,
+  caja_nombre TEXT,
+  tipo TEXT NOT NULL,
+  monto NUMERIC(12, 2) NOT NULL,
+  concepto TEXT NOT NULL,
+  modulo_origen TEXT NOT NULL,
+  referencia_id TEXT,
+  usuario TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_movimientos_caja_source_id ON public.movimientos_caja (source_id);
+CREATE INDEX IF NOT EXISTS idx_movimientos_caja_caja_fecha ON public.movimientos_caja (caja_id, fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.arqueos_caja (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  caja_id INTEGER REFERENCES public.cajas(id) ON DELETE SET NULL,
+  caja_nombre TEXT,
+  cajero TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  saldo_esperado NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  saldo_contado NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  diferencia NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  estado TEXT DEFAULT 'CERRADO',
+  observaciones TEXT,
+  detalle_json JSONB,
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_arqueos_caja_source_id ON public.arqueos_caja (source_id);
+CREATE INDEX IF NOT EXISTS idx_arqueos_caja_fecha ON public.arqueos_caja (fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.cuentas_bancarias (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  codigo TEXT,
+  banco TEXT NOT NULL,
+  nombre TEXT,
+  numero_cuenta TEXT,
+  numero_cuenta_enc TEXT NOT NULL DEFAULT '',
+  tipo_cuenta TEXT DEFAULT 'Cuenta Corriente',
+  titular TEXT,
+  moneda TEXT DEFAULT 'NIO',
+  saldo_inicial NUMERIC(12, 2) DEFAULT 0.00,
+  saldo NUMERIC(12, 2) DEFAULT 0.00,
+  cci_enc TEXT,
+  estado TEXT DEFAULT 'ACTIVA',
+  extra_json JSONB,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cuentas_bancarias_source_id ON public.cuentas_bancarias (source_id);
+CREATE INDEX IF NOT EXISTS idx_cuentas_bancarias_estado ON public.cuentas_bancarias (estado);
+
+CREATE TABLE IF NOT EXISTS public.movimientos_banco (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  cuenta_bancaria_id INTEGER REFERENCES public.cuentas_bancarias(id) ON DELETE SET NULL,
+  codigo_cuenta TEXT,
+  banco_nombre TEXT,
+  tipo TEXT NOT NULL,
+  monto NUMERIC(12, 2) NOT NULL,
+  moneda TEXT DEFAULT 'NIO',
+  concepto TEXT NOT NULL,
+  referencia TEXT,
+  beneficiario TEXT,
+  modulo_origen TEXT,
+  conciliado BOOLEAN DEFAULT FALSE,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_movimientos_banco_source_id ON public.movimientos_banco (source_id);
+CREATE INDEX IF NOT EXISTS idx_movimientos_banco_cuenta_fecha ON public.movimientos_banco (cuenta_bancaria_id, fecha DESC);
+
+-- =============================================================================
+-- 9. SISTEMA · PARÁMETROS, RESPALDOS Y AUDITORÍA (3 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.parametros_sistema (
+  clave TEXT PRIMARY KEY,
+  categoria TEXT NOT NULL,
+  valor_json JSONB NOT NULL,
+  actualizado_por TEXT,
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_parametros_sistema_categoria ON public.parametros_sistema (categoria);
+
+CREATE TABLE IF NOT EXISTS public.respaldos_automaticos (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  tipo TEXT DEFAULT 'AUTOMATICO',
+  creado_por TEXT,
+  tamano_bytes INTEGER DEFAULT 0,
+  contenido_json JSONB NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_respaldos_automaticos_source_id ON public.respaldos_automaticos (source_id);
+CREATE INDEX IF NOT EXISTS idx_respaldos_automaticos_fecha ON public.respaldos_automaticos (fecha DESC);
+
+CREATE TABLE IF NOT EXISTS public.logs_auditoria (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  fecha TIMESTAMP NOT NULL DEFAULT NOW(),
+  usuario TEXT DEFAULT 'SISTEMA',
+  rol TEXT,
+  accion TEXT NOT NULL,
+  modulo TEXT NOT NULL,
+  tabla TEXT NOT NULL,
+  registro_id TEXT,
+  detalle_json JSONB,
+  ip_origen TEXT DEFAULT '127.0.0.1',
+  prev_hash TEXT,
+  hash TEXT,
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_logs_auditoria_source_id ON public.logs_auditoria (source_id);
+CREATE INDEX IF NOT EXISTS idx_logs_auditoria_fecha ON public.logs_auditoria (fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_auditoria_modulo ON public.logs_auditoria (modulo);
+
+-- =============================================================================
+-- 9B. SIRO ADMIN · COLECCIONES, ATRIBUTOS, CATEGORÍAS Y SIRO CLUB (7 TABLAS)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS public.siro_collections (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  cover_image TEXT,
+  category TEXT,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  product_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  visual_config_json JSONB,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_collections_source_id ON public.siro_collections (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_collections_order ON public.siro_collections (display_order);
+
+CREATE TABLE IF NOT EXISTS public.siro_attributes (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  name TEXT NOT NULL,
+  key TEXT NOT NULL,
+  field_type TEXT NOT NULL DEFAULT 'texto',
+  required BOOLEAN NOT NULL DEFAULT FALSE,
+  options_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_attributes_source_id ON public.siro_attributes (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_attributes_order ON public.siro_attributes (display_order);
+
+CREATE TABLE IF NOT EXISTS public.siro_categories (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  parent_id TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_categories_source_id ON public.siro_categories (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_categories_order ON public.siro_categories (display_order);
+
+CREATE TABLE IF NOT EXISTS public.siro_club_prizes (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  prize_type TEXT NOT NULL DEFAULT 'descuento_porcentaje',
+  discount_percent NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
+  image_or_icon TEXT,
+  probability NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
+  available_qty INTEGER NOT NULL DEFAULT 100,
+  claimed_qty INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVO',
+  starts_at TIMESTAMP,
+  ends_at TIMESTAMP,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_prizes_source_id ON public.siro_club_prizes (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_club_prizes_status ON public.siro_club_prizes (status);
+
+CREATE TABLE IF NOT EXISTS public.siro_club_codes (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  code TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'DISPONIBLE',
+  batch_id TEXT,
+  prize_id TEXT,
+  prize_name TEXT,
+  prize_type TEXT,
+  discount_percent NUMERIC(6, 2) DEFAULT 0.00,
+  discount_amount NUMERIC(12, 2) DEFAULT 0.00,
+  issued_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMP,
+  claimed_at TIMESTAMP,
+  redeemed_at TIMESTAMP,
+  order_ref TEXT,
+  channel TEXT,
+  notes TEXT,
+  created_by TEXT,
+  history_json JSONB,
+  extra_json JSONB
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_codes_source_id ON public.siro_club_codes (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_club_codes_status ON public.siro_club_codes (status);
+
+CREATE TABLE IF NOT EXISTS public.siro_club_probability_versions (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  version_number INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  total_probability NUMERIC(6, 2) NOT NULL,
+  snapshot_json JSONB NOT NULL,
+  created_by TEXT NOT NULL DEFAULT 'SISTEMA',
+  notes TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_prob_ver_source_id ON public.siro_club_probability_versions (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_club_prob_ver_num ON public.siro_club_probability_versions (version_number);
+
+CREATE TABLE IF NOT EXISTS public.siro_club_activations (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT,
+  code_id TEXT NOT NULL,
+  code TEXT NOT NULL,
+  action TEXT NOT NULL,
+  prize_id TEXT,
+  prize_name TEXT,
+  discount_percent NUMERIC(6, 2),
+  order_ref TEXT,
+  ip_address TEXT,
+  actor TEXT,
+  details TEXT,
+  extra_json JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_activations_source_id ON public.siro_club_activations (source_id);
+CREATE INDEX IF NOT EXISTS idx_siro_club_activations_code ON public.siro_club_activations (code);
+CREATE INDEX IF NOT EXISTS idx_siro_club_activations_created ON public.siro_club_activations (created_at DESC);
+
+-- =============================================================================
+-- 10. MIGRACIÓN IDEMPOTENTE DE COLUMNAS PARA BASES EXISTENTES EN SUPABASE
+-- =============================================================================
+
+-- Eliminar columna heredada obsoleta asiento_id en instalaciones previas
+ALTER TABLE IF EXISTS public.ventas DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.compras DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.gastos DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.planillas DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.pagos_cxc DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.pagos_cxp DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.movimientos_caja DROP COLUMN IF EXISTS asiento_id;
+ALTER TABLE IF EXISTS public.movimientos_banco DROP COLUMN IF EXISTS asiento_id;
+
+-- Garantizar columna beneficiario en movimientos_banco
+ALTER TABLE IF EXISTS public.movimientos_banco ADD COLUMN IF NOT EXISTS beneficiario TEXT;
+
+-- Garantizar extra_json JSONB en las 36 tablas que preservan metadatos extendidos
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'categorias_financieras',
+    'movimientos_financieros',
+    'periodos_contables',
+    'retenciones_fiscales',
+    'clientes',
+    'proveedores',
+    'bodegas',
+    'productos',
+    'movimientos_inventario',
+    'ajustes_inventario',
+    'ventas',
+    'compras',
+    'ordenes_compra',
+    'notas_credito_debito',
+    'gastos',
+    'centros_costos',
+    'categorias_gastos',
+    'tipos_documento_gastos',
+    'departamentos',
+    'puestos',
+    'personal',
+    'planillas',
+    'asistencia',
+    'vacaciones',
+    'liquidaciones',
+    'aguinaldos',
+    'cuentas_por_cobrar',
+    'pagos_cxc',
+    'cuentas_por_pagar',
+    'pagos_cxp',
+    'cajas',
+    'movimientos_caja',
+    'arqueos_caja',
+    'cuentas_bancarias',
+    'movimientos_banco',
+    'logs_auditoria',
+    'siro_collections',
+    'siro_attributes',
+    'siro_categories',
+    'siro_club_prizes',
+    'siro_club_codes',
+    'siro_club_probability_versions',
+    'siro_club_activations'
+  ]
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS extra_json JSONB', t);
+  END LOOP;
+END $$;
+
+-- =============================================================================
+-- 11. ÍNDICES ÚNICOS DE NEGOCIO (18 CANDADOS ANTI-DUPLICADOS)
+-- =============================================================================
+CREATE UNIQUE INDEX IF NOT EXISTS uq_productos_codigo_norm ON public.productos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clientes_ruc_dni_real ON public.clientes (LOWER(TRIM(ruc_dni))) WHERE ruc_dni IS NOT NULL AND TRIM(ruc_dni) <> '' AND UPPER(TRIM(ruc_dni)) NOT IN ('N/A', 'NA', 'CF', 'S/N', '0', '0000000000');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_proveedores_ruc_dni_real ON public.proveedores (LOWER(TRIM(ruc_dni))) WHERE ruc_dni IS NOT NULL AND TRIM(ruc_dni) <> '' AND UPPER(TRIM(ruc_dni)) NOT IN ('N/A', 'NA', 'CF', 'S/N', '0', '0000000000');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bodegas_codigo_norm ON public.bodegas (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ventas_numero_factura_norm ON public.ventas (LOWER(TRIM(numero_factura))) WHERE numero_factura IS NOT NULL AND TRIM(numero_factura) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_compras_num_proveedor_norm ON public.compras (LOWER(TRIM(numero_factura)), LOWER(TRIM(COALESCE(proveedor_nombre, '')))) WHERE numero_factura IS NOT NULL AND TRIM(numero_factura) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ordenes_compra_numero_norm ON public.ordenes_compra (LOWER(TRIM(numero_orden))) WHERE numero_orden IS NOT NULL AND TRIM(numero_orden) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notas_cd_numero_norm ON public.notas_credito_debito (LOWER(TRIM(numero))) WHERE numero IS NOT NULL AND TRIM(numero) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gastos_codigo_norm ON public.gastos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_centros_costos_codigo_norm ON public.centros_costos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_categorias_gastos_codigo_norm ON public.categorias_gastos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tipos_doc_gastos_codigo_norm ON public.tipos_documento_gastos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_departamentos_codigo_norm ON public.departamentos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_puestos_codigo_norm ON public.puestos (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cajas_codigo_norm ON public.cajas (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cuentas_bancarias_codigo_norm ON public.cuentas_bancarias (LOWER(TRIM(codigo))) WHERE codigo IS NOT NULL AND TRIM(codigo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_planillas_periodo_tipo_norm ON public.planillas (TRIM(periodo), UPPER(TRIM(COALESCE(tipo_periodo, 'MENSUAL')))) WHERE periodo IS NOT NULL AND TRIM(periodo) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mov_fin_modulo_ref_activo ON public.movimientos_financieros (UPPER(TRIM(modulo_origen)), TRIM(referencia_id)) WHERE referencia_id IS NOT NULL AND TRIM(referencia_id) <> '' AND UPPER(TRIM(modulo_origen)) NOT IN ('MANUAL', 'OPERACION') AND UPPER(TRIM(COALESCE(estado, 'ACTIVO'))) = 'ACTIVO';
+
+-- =============================================================================
+-- 12. SEMILLA BASE DE 17 CATEGORÍAS FINANCIERAS OFICIALES (INCLUYE DIFERENCIAL CAMBIARIO)
+-- =============================================================================
+INSERT INTO public.categorias_financieras (id, nombre, tipo, descripcion, es_sistema, activa) VALUES
+  ('cat_ing_ventas', 'Ventas de Contado', 'INGRESO', 'Ingresos por ventas directas sin IVA (Cuota Fija)', TRUE, TRUE),
+  ('cat_ing_cobros_cxc', 'Cobros de Clientes', 'INGRESO', 'Abonos y cancelaciones de facturas de crédito', TRUE, TRUE),
+  ('cat_ing_aportes', 'Aportes de Capital', 'INGRESO', 'Dinero aportado por el propietario para capital de trabajo', TRUE, TRUE),
+  ('cat_ing_prestamos', 'Préstamo Recibido', 'INGRESO', 'Dinero recibido por préstamo bancario o financiamiento externo', TRUE, TRUE),
+  ('cat_ing_otros', 'Otros Ingresos', 'INGRESO', 'Ingresos varios, notas de débito o venta de activos', TRUE, TRUE),
+  ('cat_ing_ganancia_cambiaria', 'Ganancia Cambiaria', 'INGRESO', 'Diferencial cambiario a favor al convertir moneda (sin efecto en Caja/Banco)', TRUE, TRUE),
+  ('cat_egr_compras', 'Compra de Mercadería', 'EGRESO', 'Compras al contado con IVA absorbido 100% al costo', TRUE, TRUE),
+  ('cat_egr_pagos_cxp', 'Pago a Proveedores', 'EGRESO', 'Abonos y cancelaciones de compras al crédito', TRUE, TRUE),
+  ('cat_egr_gastos_operativos', 'Gastos Operativos', 'EGRESO', 'Alquiler, energía, agua, internet, transporte y servicios', TRUE, TRUE),
+  ('cat_egr_planilla', 'Planilla y Salarios', 'EGRESO', 'Sueldos, salarios, aguinaldos, INSS e INATEC', TRUE, TRUE),
+  ('cat_egr_cuota_fija_dgi', 'Pago Cuota Fija DGI', 'EGRESO', 'Entero mensual de Cuota Fija Unificada DGI', TRUE, TRUE),
+  ('cat_egr_imi_alcaldia', 'Impuesto Municipal (IMI / Alcaldía)', 'EGRESO', 'Pago de IMI 1% o Cuota Fija Municipal a la Alcaldía', TRUE, TRUE),
+  ('cat_egr_activos', 'Adquisición de Activos', 'EGRESO', 'Compra de mobiliario, equipos, vehículos o herramientas', TRUE, TRUE),
+  ('cat_egr_retiros', 'Retiros del Propietario', 'EGRESO', 'Retiros personales o distribución de utilidades', TRUE, TRUE),
+  ('cat_egr_pago_prestamo', 'Pago de Cuota de Préstamo', 'EGRESO', 'Pago de cuota de préstamo separando abono a capital de intereses', TRUE, TRUE),
+  ('cat_egr_devoluciones', 'Devoluciones y Reembolsos', 'EGRESO', 'Devoluciones a clientes por notas de crédito o anulaciones', TRUE, TRUE),
+  ('cat_egr_perdida_cambiaria', 'Pérdida Cambiaria', 'EGRESO', 'Diferencial cambiario en contra al convertir moneda (sin efecto en Caja/Banco)', TRUE, TRUE),
+  ('cat_trf_cuentas', 'Transferencia entre Caja y Bancos', 'TRANSFERENCIA', 'Depósitos de caja a banco, retiros o traslados internos', TRUE, TRUE),
+  ('cat_trf_ajustes', 'Ajustes de Caja e Inventario', 'TRANSFERENCIA', 'Sobrantes, faltantes de arqueo o ajustes de inventario', TRUE, TRUE)
+ON CONFLICT (id) DO UPDATE SET
+  nombre = EXCLUDED.nombre,
+  tipo = EXCLUDED.tipo,
+  descripcion = EXCLUDED.descripcion,
+  es_sistema = TRUE,
+  activa = TRUE;
+
+-- Migrar diferenciales cambiarios heredados (tipo AJUSTE) a Ganancia / Pérdida Cambiaria
+UPDATE public.movimientos_financieros
+SET tipo = 'INGRESO',
+    categoria_id = 'cat_ing_ganancia_cambiaria',
+    categoria_nombre = 'Ganancia Cambiaria',
+    medio_pago = 'OTRO',
+    updated_at = NOW()
+WHERE (COALESCE(referencia_id, '') LIKE '%-fx' OR LOWER(COALESCE(concepto, '')) LIKE '%ganancia cambiaria%')
+  AND LOWER(COALESCE(concepto, '')) LIKE '%ganancia%'
+  AND (tipo <> 'INGRESO' OR categoria_id <> 'cat_ing_ganancia_cambiaria' OR medio_pago <> 'OTRO');
+
+UPDATE public.movimientos_financieros
+SET tipo = 'EGRESO',
+    categoria_id = 'cat_egr_perdida_cambiaria',
+    categoria_nombre = 'Pérdida Cambiaria',
+    medio_pago = 'OTRO',
+    updated_at = NOW()
+WHERE (COALESCE(referencia_id, '') LIKE '%-fx' OR LOWER(COALESCE(concepto, '')) LIKE '%pérdida cambiaria%' OR LOWER(COALESCE(concepto, '')) LIKE '%perdida cambiaria%')
+  AND (LOWER(COALESCE(concepto, '')) LIKE '%pérdida%' OR LOWER(COALESCE(concepto, '')) LIKE '%perdida%')
+  AND (tipo <> 'EGRESO' OR categoria_id <> 'cat_egr_perdida_cambiaria' OR medio_pago <> 'OTRO');
+
+-- Sembrar períodos mensuales del año anterior y actual (24 períodos)
+DO $$
+DECLARE
+  y INTEGER;
+  m INTEGER;
+  curr_year INTEGER := EXTRACT(YEAR FROM CURRENT_DATE)::INTEGER;
+BEGIN
+  FOR y IN (curr_year - 1)..curr_year LOOP
+    FOR m IN 1..12 LOOP
+      INSERT INTO public.periodos_contables (periodo, mes, anio, estado, creado_por)
+      VALUES (format('%s-%s', y, lpad(m::TEXT, 2, '0')), m, y, 'ABIERTO', 'SISTEMA_INICIAL')
+      ON CONFLICT (periodo) DO NOTHING;
+    END LOOP;
+  END LOOP;
+END $$;
+
+-- =============================================================================
+-- 13. SEGURIDAD SUPABASE: ROW LEVEL SECURITY (RLS) EN LAS 43 TABLAS
+-- =============================================================================
+DO $$
+DECLARE
+  t TEXT;
+  has_anon BOOLEAN;
+  has_auth BOOLEAN;
+BEGIN
+  SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') INTO has_anon;
+  SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') INTO has_auth;
+
+  FOREACH t IN ARRAY ARRAY[
+    'sigma_schema_migrations',
+    'system_users',
+    'categorias_financieras',
+    'movimientos_financieros',
+    'periodos_contables',
+    'retenciones_fiscales',
+    'clientes',
+    'proveedores',
+    'bodegas',
+    'productos',
+    'movimientos_inventario',
+    'ajustes_inventario',
+    'ventas',
+    'detalle_ventas',
+    'compras',
+    'detalle_compras',
+    'ordenes_compra',
+    'notas_credito_debito',
+    'gastos',
+    'centros_costos',
+    'categorias_gastos',
+    'tipos_documento_gastos',
+    'departamentos',
+    'puestos',
+    'personal',
+    'planillas',
+    'detalle_planilla',
+    'asistencia',
+    'vacaciones',
+    'liquidaciones',
+    'aguinaldos',
+    'cuentas_por_cobrar',
+    'pagos_cxc',
+    'cuentas_por_pagar',
+    'pagos_cxp',
+    'cajas',
+    'movimientos_caja',
+    'arqueos_caja',
+    'cuentas_bancarias',
+    'movimientos_banco',
+    'parametros_sistema',
+    'respaldos_automaticos',
+    'logs_auditoria',
+    'siro_collections',
+    'siro_attributes',
+    'siro_categories',
+    'siro_club_prizes',
+    'siro_club_codes',
+    'siro_club_probability_versions',
+    'siro_club_activations'
+  ]
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    IF has_anon THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon', t);
+    END IF;
+    IF has_auth THEN
+      EXECUTE format('REVOKE ALL ON TABLE public.%I FROM authenticated', t);
+    END IF;
+  END LOOP;
+END $$;
+
+-- =============================================================================
+-- 14. REGISTRO DE VERSIÓN DE MIGRACIÓN APLICADA
+-- =============================================================================
+INSERT INTO public.sigma_schema_migrations (version)
+VALUES ('20261215193000_siro_admin_perfumes_and_club')
+ON CONFLICT (version) DO NOTHING;
+
+COMMIT;

@@ -1,0 +1,117 @@
+# PROMPT MAESTRO DE IMPLEMENTACIÓN — SIGMA ERP (NICARAGUA)
+# Arquitectura Dual de Regímenes + Implementación Completa de CUOTA FIJA + Correcciones Contables y Fiscales
+
+Actúa como Arquitecto de Software Senior, Contador Público y Especialista Tributario de Nicaragua.
+Vas a refactorizar e implementar en el repositorio de **Sigma ERP** la arquitectura para soportar **2 regímenes tributarios** (`CUOTA_FIJA` y `REGIMEN_GENERAL`), dejando **100% operativo, corregido y validado el régimen `CUOTA_FIJA`** en todos los módulos del ERP, y dejando la rama de `REGIMEN_GENERAL` aislada y marcada como `PENDIENTE` para la Fase 2 (sin romper su funcionalidad actual).
+
+================================================================================
+1. ARQUITECTURA MAESTRA DE REGÍMENES (PARÁMETRO GLOBAL)
+================================================================================
+Unifica el selector de régimen en todo el sistema (`src/components/ParametrosGeneralesView.tsx`, `src/lib/fiscalConfig.ts`, `src/services/accountingEngine.ts` y `src/services/taxCalculationEngine.ts`) bajo un único tipo estándar:
+
+    export type RegimenFiscalERP = 'CUOTA_FIJA' | 'REGIMEN_GENERAL';
+
+Reglas obligatorias de arquitectura:
+1. `accountingEngine.ts` DEBE leer `regimenFiscal` antes de construir cualquier asiento automático (actualmente no tiene referencias a `CUOTA_FIJA` y desglosa IVA indebidamente).
+2. Aislamiento de ramas: Separa explícitamente la lógica con:
+   `if (regimen === 'CUOTA_FIJA') { ... } else { /* TODO: FASE 2 - REGIMEN_GENERAL */ }`
+3. Etiqueta correcta en UI: En `ParametrosGeneralesView.tsx` (línea ~2140), corrige el texto `"Régimen Simplificado / Cuota Fija (No tributa)"` por `"Régimen Simplificado / Cuota Fija (Ley 822 Arts. 245–258)"`, ya que SÍ tributa Cuota Fija DGI, IMI Municipal y obligaciones laborales.
+4. Integridad contable estricta: Elimina el estado `PENDIENTE_CONTABILIZAR` para documentos fiscales oficiales. Si faltan cuentas configuradas en Parámetros Contables, bloquea la emisión del documento con un mensaje claro.
+
+================================================================================
+2. REGLAS LEGALES Y CONTABLES DE ORO PARA `CUOTA_FIJA` (NICARAGUA)
+================================================================================
+- Impuestos sustituidos: La Cuota Fija congloba y sustituye el IVA y el IR de Actividades Económicas. No traslada IVA en ventas, no declara IVA, no paga Anticipo Mensual IR ni PMD, ni declara IR Anual.
+- Impuestos NO sustituidos: Sigue obligado a pagar Cuota Fija Mensual DGI, IMI / Cuota Municipal (Alcaldía) y, si tiene trabajadores, INSS Laboral (7%), INSS Patronal (21.5% / 22.5%), INATEC (2%) y Retención IR Salarial (Art. 23 Ley 822).
+- Tratamiento del IVA en egresos: Al no tener derecho a Crédito Fiscal, el 100% del IVA pagado en compras, gastos y activos fijos se suma al costo o gasto (NUNCA se registra en `1106` IVA Crédito Fiscal).
+- Retenciones: No es agente retenedor de IR en compras (bloquear 2% IR, 10% honorarios y 1% IMI en compras) ni sufre retenciones de IR (2%) en ventas.
+
+================================================================================
+3. ESPECIFICACIÓN COMPLETA POR MÓDULO (CUANDO `regimen === 'CUOTA_FIJA'`)
+================================================================================
+
+--- MÓDULO 1: Parámetros Generales y Perfil Fiscal (`ParametrosGeneralesView.tsx`, `fiscalConfig.ts`) ---
+- Al seleccionar `CUOTA_FIJA`, fijar y bloquear automáticamente:
+  * `aplicarIvaVentas = false` (tasa 0% bloqueada)
+  * `desglosarIvaCompras = false`
+  * `esAgenteRetenedorIR = false`
+  * `tasaAnticipoIR = 0` y `tasaPMD = 0`
+- Agregar campos obligatorios:
+  * `cuotaFijaMensualDGI`: monto numérico configurado según Constancia DGI del contribuyente (reemplazar el valor quemado `500.00` en `taxCalculationEngine.ts` línea ~770).
+  * `regimenMunicipal`: `'IMI_1_PORCIENTO'` (1% sobre ingresos brutos) o `'CUOTA_FIJA_MUNICIPAL'` (monto fijo mensual).
+- Mostrar advertencia si la empresa está configurada como Persona Jurídica (S.A.), ya que la Ley 822 reserva Cuota Fija a Personas Naturales.
+
+--- MÓDULO 2: Ventas, POS, Proformas, CxC, NC/ND y Anulaciones (`POSSalesView.tsx`, `InvoicesHistoryView.tsx`, `CreditDebitNotesView.tsx`, `ReceivablesView.tsx`, `accountingEngine.ts`) ---
+- UI y Documentos: Ocultar/bloquear IVA (0%) y deshabilitar Retención 2% IR Sufrida. Imprimir leyenda en factura/ticket: "Contribuyente del Régimen Simplificado de Cuota Fija — No traslada IVA".
+- Asiento de Facturación (Contado / Crédito / Mixto):
+  * DEBE: Caja (`1101-01-0001`) / Banco (`1101-01-0003-01`) / CxC (`1103-01`) / Tarjetas POS por Liquidar (`1103-02`, si paga con tarjeta) por `Total`.
+  * DEBE: Costo de Ventas (`5101-01`) por `Costo_Congelado`.
+  * HABER: Ventas Régimen Cuota Fija (`4101-04`, sin IVA) por `Total`.
+  * HABER: Inventario de Mercaderías (`1105-01-0001`) por `Costo_Congelado`.
+- Asiento de Cobro Posterior de CxC:
+  * DEBE: Caja o Banco (`Cobro_Neto`), Comisiones Bancarias (`6301-02`, si aplica), Pérdida Diferencial Cambiario (`6301-03`, si TC cobro < TC factura en USD/mant. de valor).
+  * HABER: Clientes Comerciales CxC (`1103-01`) por `Saldo_Original`, Ganancia Diferencial Cambiario (`4201-02`, si TC cobro > TC factura).
+  * Validación: La suma de abonos + NC nunca puede superar el saldo pendiente.
+- Separación estricta Anulación vs. Nota de Crédito:
+  * Anulación Total (permitida SOLO si la fecha pertenece al período abierto y no ha sido declarada): Revierte atómicamente el 100% del asiento original (DEBE: `4101-04` Ventas Cuota Fija + `1105-01-0001` Inventario al costo congelado; HABER: Caja/Banco/CxC + `5101-01` Costo de Ventas). En reportes fiscales, excluir TANTO la factura anulada como su asiento de reversión (evitar doble deducción).
+  * Nota de Crédito (NC) (devolución parcial, descuento posterior o factura de período cerrado): Mantiene válida la factura original. DEBE: Devoluciones sobre Ventas (`4102-03`); HABER: CxC o Caja/Banco. Si `restockInventory = true`, DEBE: Inventario (`1105-01-0001`) / HABER: Costo de Ventas (`5101-01`).
+- Nota de Débito (ND) segregada por concepto:
+  * Agregar selector `tipoCargo`: si es ajuste de precio/flete -> acreditar `4101-04` Ventas Cuota Fija; si es interés moratorio -> acreditar `4201-01` Ingresos Financieros. DEBE: `1103-01` CxC.
+
+--- MÓDULO 3: Compras, Órdenes de Compra y CxP (`PurchasesView.tsx`, `PayablesView.tsx`, `accountingEngine.ts`) ---
+- No separar IVA Crédito Fiscal. El costo de entrada al inventario es el 100% del total facturado (Subtotal + IVA + Fletes).
+- Bloquear la generación de retenciones emitidas (2% IR y 1% IMI).
+- Asiento de Compra de Mercadería:
+  * DEBE: Inventario de Mercaderías (`1105-01-0001`) por `Total_Factura`.
+  * HABER: Caja / Banco / Proveedores CxP (`2101-01`) por `Total_Factura`.
+- Pago Posterior CxP: Incluir soporte para diferencial cambiario (`6301-03` pérdida / `4201-02` ganancia) si la compra es en USD.
+
+--- MÓDULO 4: Gastos Operativos (`GastosView.tsx`, `accountingEngine.ts`) ---
+- Registrar el 100% del monto facturado (IVA incluido) en la cuenta de gasto (`61xx` / `62xx`) contra Caja / Banco / CxP (`2101-02`).
+- Bloquear retenciones de IR (2%, 10% honorarios) e IMI en gastos.
+
+--- MÓDULO 5: Inventarios y Costeo (`InventoryView.tsx`, `inventoryCostingService.ts`) ---
+- El cálculo de costo unitario promedio ponderado debe tomar el costo total incluyendo IVA pagado.
+- Monitor Legal de Tope de Inventario (Art. 247 Ley 822):
+  * Alerta preventiva (amarilla) cuando el saldo de `1105-01` alcance C$ 425,000.00 (85%).
+  * Alerta crítica (roja) de traslado obligatorio a Régimen General si supera C$ 500,000.00.
+
+--- MÓDULO 6: Activos Fijos y Depreciación (`ActivosFijosView.tsx`, `activosFijosService.ts`) ---
+- Adquisición: Capitalizar al 100% del costo (precio + fletes + instalación + IVA pagado) en `1201-xx` contra Banco / Proveedores.
+- Depreciación: Ejecutar únicamente depreciación contable/financiera (NIIF), desactivando la conciliación fiscal de IR.
+- Corrección de bug existente (`activosFijosService.ts` líneas ~58 y ~143): Corregir la cuenta `cuentaGastoDeprecNombre` en las categorías "Maquinaria y Equipos Industriales" y "Herramientas y Otros Equipos", que actualmente apuntan por error a "Depreciación de Edificios e Instalaciones".
+
+--- MÓDULO 7: Tesorería — Caja y Bancos (`CajaView.tsx`, `BancosView.tsx`, `accountingEngine.ts`) ---
+- Liquidación de Tarjetas (POS): Al recibir depósito del banco adquirente, acreditar `1103-02` Tarjetas por Liquidar (100%) contra Banco (neto depositado) + `6301-02` Comisiones Bancarias. (Si el banco retuvo 1.5% IR por falta de constancia actualizada, permitir registrarlo en `1106-01-0005` solo para gestión de reclamo/exoneración).
+- Pago de impuestos del régimen: Registrar pagos mensuales de Cuota Fija DGI (`2103-02-0001`) e IMI Municipal (`2103-03-0001`) contra Banco/Caja.
+
+--- MÓDULO 8: Nómina / Planilla y Prestaciones (`PlanillaView.tsx`, `payrollService.ts`) ---
+La Cuota Fija NO exime de obligaciones laborales. Mantener planilla completa y aplicar estas 4 correcciones obligatorias en `payrollService.ts`:
+1. Umbral INSS Patronal (línea ~152): Cambiar `numTrabajadores > 50` por `numTrabajadores >= 50` (22.5% para 50 o más empleados; 21.5% para menos de 50, Decreto 06-2019).
+2. Base de Provisiones Laborales (líneas ~211–213): Calcular `provAguinaldo`, `provVacaciones` y `provIndemnizacion` (1/12 = 8.33%) sobre salario ordinario (`salarioBasePeriodo`), excluyendo `montoHorasExtras` y bonos extraordinarios (Arts. 45, 76 y 93 Código del Trabajo).
+3. Bug de fecha en Aguinaldo Trunco (líneas ~475–479): Si el empleado sale en diciembre (`fechaSal.getMonth() === 11`), el `inicioCiclo` debe ser `new Date(anioSalida, 11, 1)` (1 de diciembre del mismo año), no del año anterior.
+4. Retenciones en Liquidación Final (línea ~481): Aplicar INSS (7%) e IR Salarial (Art. 23) sobre `salarioPendiente` y `vacacionesTruncas`; mantener exentos únicamente la indemnización (Art. 45 hasta 5 meses) y el aguinaldo (hasta 1 mes).
+
+--- MÓDULO 9: Tributos y Declaraciones (`TributosView.tsx`, `taxCalculationEngine.ts`) ---
+Cuando `regimen === 'CUOTA_FIJA'`, ocultar IVA (VET), Anticipo IR, PMD y Retenciones de Compras, y mostrar únicamente:
+1. Cuota Fija Mensual DGI: Monto parametrizado por usuario según constancia DGI.
+   * Asiento de provisión mensual: DEBE `6104-01` Gasto Impuesto Cuota Fija DGI / HABER `2103-02-0001` Cuota Fija DGI por Pagar.
+2. IMI / Cuota Municipal (Alcaldía): 1% sobre Ingresos Brutos Totales (netos de devoluciones) o cuota fija municipal configurada.
+   * Asiento de provisión mensual: DEBE `6104-02` Gasto IMI Municipal / HABER `2103-03-0001` IMI por Pagar Alcaldía.
+3. Obligaciones Laborales (si existe planilla activa): INSS, INATEC e IR Salarial.
+4. Semáforo Obligatorio de Exclusión (Art. 247 Ley 822): Alertas en rojo si Ventas Brutas del mes > C$ 100,000.00, Ventas Anuales Acumuladas > C$ 1,200,000.00, o Inventario al Costo > C$ 500,000.00.
+
+--- MÓDULO 10: Contabilidad General y Cierre Anual (`ContabilidadView.tsx`, `CierreEjercicioModal.tsx`) ---
+- Ocultar/desactivar en cuentas operativas por defecto: IVA Débito Fiscal, IVA Crédito Fiscal, Anticipo Mensual IR y Retenciones IR Compras.
+- En el Cierre de Ejercicio Anual, trasladar la Utilidad/Pérdida Neta directamente a `Resultados Acumulados (3201)` sin generar provisión de IR Anual (30% ni PMD).
+
+================================================================================
+4. ENTREGABLES ESPERADOS
+================================================================================
+1. Actualiza los archivos necesarios manteniendo código completo e intacto (sin truncar funciones existentes).
+2. Deja la rama `REGIMEN_GENERAL` claramente delimitada con comentarios `// TODO: FASE 2 - REGIMEN_GENERAL` sin eliminar su funcionalidad actual.
+3. Actualiza o agrega pruebas unitarias en `src/tests/` cubriendo:
+   - Venta, anulación con reingreso de inventario, compra con IVA absorbido al costo y gasto en `CUOTA_FIJA`.
+   - Alertas de tope de ventas (C$ 100k/mes) e inventario (C$ 500k).
+   - Las 4 correcciones de `payrollService.ts` y el mapeo corregido de `activosFijosService.ts`.
+4. Al finalizar, entrégame un resumen de los archivos modificados y confirma que todas las pruebas pasen sin errores de TypeScript.

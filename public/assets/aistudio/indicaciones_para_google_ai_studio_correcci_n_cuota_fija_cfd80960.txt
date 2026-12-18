@@ -1,0 +1,289 @@
+================================================================================
+PROMPT MAESTRO DE CORRECCIÓN Y MEJORA — SIGMA ERP (MÓDULO CUOTA FIJA NICARAGUA)
+PARA: Google AI Studio / Asistente de Ingeniería de Software
+================================================================================
+
+CONTEXTO Y OBJETIVO
+-------------------
+Vas a corregir y completar la lógica contable, tributaria, patronal y de interfaz
+del perfil `CUOTA_FIJA` (Régimen Simplificado de Cuota Fija de Nicaragua) dentro
+de este proyecto SIGMA ERP, resolviendo 11 errores detectados en auditoría técnica
+conforme a la legislación vigente de Nicaragua (Ley N.° 822 LCT, Ley N.° 891,
+Decreto 01-2013, Ley N.° 562, Decreto 06-2019 INSS y Planes de Arbitrios).
+
+================================================================================
+REGLAS INQUEBRANTABLES (LEER ANTES DE TOCAR UNA SOLA LÍNEA DE CÓDIGO)
+================================================================================
+1. NO ROMPAS NADA QUE YA FUNCIONE:
+   - Conserva intactas las firmas de funciones existentes (si necesitas nuevos
+     parámetros, agrégalos siempre como OPCIONALES con valores por defecto).
+   - No elimines componentes, rutas, tipos ni funcionalidades activas.
+   - Mantén la integridad de la partida doble (Debe === Haber en todo asiento).
+   - Al finalizar, todas las pruebas existentes (`accounting.test.ts`,
+     `taxCalculation.test.ts`, `payroll.test.ts`, `inventoryCosting.test.ts` y
+     `cuotaFija.test.ts`) deben pasar sin errores.
+
+2. PROHIBICIÓN ABSOLUTA DE MODIFICAR LA LÓGICA DE `REGIMEN_GENERAL`:
+   - NO toques, NO refactorices y NO alteres el flujo de cálculos, asientos,
+     retenciones, IVA, PMD, IR anual ni pantallas del perfil `REGIMEN_GENERAL`.
+   - Todo cambio de lógica tributaria debe quedar estrictamente encapsulado en
+     condicionales exclusivos para `CUOTA_FIJA` (ej. `if (regimen === 'CUOTA_FIJA')`
+     o `isRegimenSimplificado()`).
+   - En los pocos puntos compartidos donde exista un bug real de mapeo de cuentas
+     o pago de INSS (Tareas 3, 4 y 11), verifica que el arreglo sea retrocompatible
+     y NO altere los resultados esperados de `REGIMEN_GENERAL`.
+
+3. EJECUCIÓN ORDENADA Y VERIFICABLE:
+   - Implementa los cambios respetando las 4 fases descritas abajo.
+   - Al terminar cada fase, resume exactamente qué archivos y líneas modificaste
+     y confirma que la compilación TypeScript (`tsc --noEmit`) no presenta errores.
+
+================================================================================
+FASE A — INTEGRIDAD CONTABLE Y BLOQUEOS CRÍTICOS
+================================================================================
+
+TAREA 1 (Error 3): Corregir las 5 colisiones de códigos contables en Cuota Fija
+Archivos: `src/lib/catalogoCuentas.ts` y `src/services/accountingEngine.ts`
+Acción requerida:
+- Revisa `src/lib/catalogoCuentas.ts` y corrige los códigos que `accountingEngine.ts`
+  usa en el flujo de `CUOTA_FIJA` para eliminar colisiones con cuentas ajenas:
+  1) `4101-04` (actualmente "Ingresos por Servicios Conexos / Envíos" en catálogo,
+     usado en líneas ~1493, 1759, 2491 como Ventas Cuota Fija):
+     -> Crea la subcuenta dedicada `4101-05` ("Ventas Régimen Cuota Fija") en
+     `catalogoCuentas.ts` y actualiza las referencias de ventas `CUOTA_FIJA` en
+     `accountingEngine.ts` para usar `4101-05` (sin alterar ventas de Régimen General).
+  2) `1103-02` (actualmente "Clientes del Exterior" en catálogo, usado en líneas
+     ~1236, 1749, 4101 como Tarjetas POS por Liquidar):
+     -> En el flujo de `CUOTA_FIJA` y `autoAccountCardSettlement`, apunta a
+     `7202-01` ("Ventas con Tarjeta de Crédito/Débito por Liquidar", ya existente
+     en el catálogo) en lugar de `1103-02`.
+  3) `2101-02` (actualmente "Proveedores del Exterior" en catálogo, usado en
+     línea ~2237 como CxP Gastos en Cuota Fija):
+     -> En el flujo de `CUOTA_FIJA`, apunta a `2105-02-0004` ("Reembolsos y Otros
+     Gastos por Pagar") o `2106-05` ("Acreedores Diversos") en vez de `2101-02`.
+  4) `2103-02-0001` (actualmente "IMI 1%" bajo `2103-02 Alcaldías Municipales`,
+     pero usado en líneas ~4208, 4310 para "Cuota Fija DGI por Pagar"):
+     -> Crea `2103-01-0005` ("Cuota Fija DGI por Pagar") bajo `2103-01 DGI` y
+     apunta la provisión y pago de Cuota Fija DGI a `2103-01-0005`.
+     -> Usa `2103-02-0001` de forma consistente para "IMI Municipal por Pagar" en
+     Cuota Fija (evitando duplicidad con `2103-03-0001`).
+  5) `1106-01-0005` (actualmente "Retenciones de IVA a Favor", usado en línea
+     ~4134 para "Retención 1.5% Tarjeta POS para Reclamo"):
+     -> Crea `1106-01-0007` ("Retenciones 1.5% Tarjetas POS por Reclamar") en
+     `catalogoCuentas.ts` y utilízala en `autoAccountCardSettlement` cuando
+     aplique a `CUOTA_FIJA`.
+
+TAREA 2 (Error 4): Corregir descuadre permanente en pago del INSS y mapeo laboral
+Archivos: `src/services/accountingEngine.ts` (líneas ~2622-2626 y ~4400-4412)
+          y `src/lib/fiscalConfig.ts` (líneas ~190-195 y ~349-353)
+Acción requerida:
+- En `autoAccountPayrollTaxPayment` (`accountingEngine.ts`):
+  Actualmente todo el pago del INSS (28.5% = 7% laboral + 21.5% patronal) se
+  debita únicamente a `2105-01-0003`, dejando `2105-01-0002` con deuda eterna y
+  `2105-01-0003` con saldo negativo.
+  -> Agrega parámetros opcionales `montoInssLaboral?: number` y
+     `montoInssPatronal?: number`.
+  -> Si se proporcionan ambos (o si se calculan a partir de los saldos pendientes
+     del período), genera DOS líneas de débito separadas:
+       * DEBE `2105-01-0002` (INSS Laboral por Pagar - 7%)
+       * DEBE `2105-01-0003` (INSS Patronal por Pagar - 21.5% / 22.5%)
+  -> Mantén compatibilidad si alguna llamada heredada envía solo el monto total
+     (prorrateando o leyendo el saldo real de ambas cuentas para no romper nada).
+- En `fiscalConfig.ts` (`DEFAULT_FISCAL_CONFIG` y `normalizeFiscalConfig`):
+  Corrige el mapeo erróneo que apuntaba INSS a `2105-01-0006` (Aguinaldo) e
+  INATEC a `2105-01-0007` (Indemnización), dejándolo alineado con `catalogoCuentas.ts`:
+  * `cuentaInssLaboral: '2105-01-0002'`
+  * `cuentaInssPatronalPasivo: '2105-01-0003'`
+  * `cuentaInatecPasivo: '2105-01-0004'`
+
+TAREA 3 (Error 6): Eliminar fuga de IVA Crédito Fiscal en devoluciones a proveedores
+Archivo: `src/services/accountingEngine.ts` (líneas ~3745-3771,
+         `autoAccountInventoryAdjustment`, caso `DEVOLUCION_PROVEEDOR`)
+Acción requerida:
+- Verifica el régimen activo con `this.getRegimenFiscalActivo()`.
+- Si `regimen === 'CUOTA_FIJA'`, fuerza `iva = 0` y descarga el 100% de
+  `totalDevolucion` contra la cuenta de Inventario, SIN acreditar jamás
+  `1106-01-0001` (IVA Crédito Fiscal). No alteres el comportamiento en
+  `REGIMEN_GENERAL`.
+
+TAREA 4 (Error 7): Bloquear `liquidarIvaMensual` en Cuota Fija
+Archivo: `src/services/accountingEngine.ts` (líneas ~4833-4885)
+Acción requerida:
+- Al inicio de `liquidarIvaMensual`, valida `if (this.getRegimenFiscalActivo() === 'CUOTA_FIJA')`.
+- Si es `CUOTA_FIJA`, retorna inmediatamente sin generar asiento:
+  `{ success: false, error: 'Operación bloqueada: los contribuyentes del Régimen de Cuota Fija no liquidan IVA mensual (Ley N.° 822, Arts. 245-259).' }`
+- No modifiques la lógica de `REGIMEN_GENERAL`.
+
+================================================================================
+FASE B — CUMPLIMIENTO LEGAL DE RETENCIONES RECIBIDAS (2% IR DGI Y 1% IMI)
+================================================================================
+
+TAREA 5 (Error 1): Habilitar retenciones sufridas en ventas/cobros de Cuota Fija
+Base Legal: Art. 259 Ley N.° 822 (reformado por Ley N.° 891) y Planes de Arbitrios.
+Los contribuyentes de Cuota Fija NO retienen a proveedores, pero SÍ reciben
+retenciones del 2% IR (DGI) y 1% IMI (Alcaldía) cuando venden a empresas del
+Régimen General (>= C$ 1,000.00), calculadas sobre el 100% de la factura (sin IVA),
+y esas retenciones son un ACTIVO CORRIENTE acreditable contra su Cuota Fija e IMI.
+
+Archivos a modificar (SOLO en la rama `CUOTA_FIJA`):
+1) `src/components/POSSalesView.tsx` (líneas ~1006-1009 y ~1409-1414) y
+   `src/components/ReceivablesView.tsx`:
+   - Habilita la captura de retenciones recibidas de clientes (`applyRetencion2`
+     2% IR DGI y `applyRetencion1` 1% IMI Alcaldía) también cuando el régimen
+     sea `CUOTA_FIJA`.
+   - Mantén `iva = 0` siempre en `CUOTA_FIJA`.
+   - Exige de forma obligatoria los campos `numero_constancia`, `fecha_constancia`
+     y `ruc_cliente` cuando el usuario marque alguna retención recibida.
+2) `src/services/accountingEngine.ts` (`autoAccountSale`, líneas ~1183-1189 y ~1489-1505):
+   - En el bloque `CUOTA_FIJA`, mantén `taxTotal = 0`, pero permite calcular
+     `retencion2` (2% IR DGI) y `retencion1` (1% IMI) sobre el 100% del total de
+     la factura cuando vengan indicadas en la venta.
+   - Asiento automático resultante:
+     * DEBE Caja / Bancos / CxC: `total - retencion2 - retencion1` (neto recibido)
+     * DEBE `1106-01-0004` (Retenciones IR 2% a Favor DGI): `retencion2` (si > 0)
+     * DEBE `1106-02-0001` (Retenciones IMI 1% a Favor Alcaldía): `retencion1` (si > 0)
+     * HABER `4101-05` (Ventas Régimen Cuota Fija): `total` (100%)
+3) `src/lib/fiscalConfig.ts` (líneas ~491 y ~539-554) y
+   `src/services/taxCalculationEngine.ts` (líneas ~781-825 y ~869-921):
+   - En el bloque `CUOTA_FIJA`:
+     * Mantén en `0` todas las retenciones practicadas en COMPRAS (no retiene a
+       proveedores).
+     * Suma las retenciones sufridas en VENTAS del período (`retencionesIrSufridasVentas`
+       y `retencionesImiSufridasVentas`) más cualquier saldo a favor arrastrado
+       del mes anterior.
+     * Calcula automáticamente:
+       - `cuotaDgiAcreditada = Math.min(cuotaDgi, totalCreditoIrDisponible)`
+       - `netoAPagarDgi = Math.max(0, cuotaDgi - totalCreditoIrDisponible)`
+       - `saldoFavorIrSiguienteMes = Math.max(0, totalCreditoIrDisponible - cuotaDgi)`
+       - Aplica exactamente la misma lógica para IMI Municipal vs. retenciones 1% IMI.
+
+TAREA 6 (Error 5): Soportar acreditación de retenciones y pago en C$ 0.00 en
+                   `autoAccountCuotaFijaTaxPayment`
+Archivo: `src/services/accountingEngine.ts` (líneas ~4277-4355)
+Acción requerida:
+- Agrega parámetros opcionales a `autoAccountCuotaFijaTaxPayment`:
+  `creditoRetencionIrDgi?: number` (default 0) y
+  `creditoRetencionImiAlcaldia?: number` (default 0).
+- Calcula:
+  * `efectivoDgi = Math.max(0, montoCuotaFijaDGI - creditoRetencionIrDgi)`
+  * `efectivoImi = Math.max(0, montoImiMunicipal - creditoRetencionImiAlcaldia)`
+  * `totalEfectivo = efectivoDgi + efectivoImi`
+- Asiento automático:
+  * DEBE `2103-01-0005` (Cuota Fija DGI por Pagar): `montoCuotaFijaDGI` (si > 0)
+  * DEBE `2103-02-0001` (IMI Municipal por Pagar): `montoImiMunicipal` (si > 0)
+  * HABER `1106-01-0004` (Retenciones IR 2% a Favor): `Math.min(montoCuotaFijaDGI, creditoRetencionIrDgi)` (si > 0)
+  * HABER `1106-02-0001` (Retenciones IMI 1% a Favor): `Math.min(montoImiMunicipal, creditoRetencionImiAlcaldia)` (si > 0)
+  * HABER Caja / Bancos: `totalEfectivo` (SOLO si `totalEfectivo > 0`; permitir
+    asiento válido de compensación pura cuando el efectivo a pagar sea C$ 0.00).
+
+================================================================================
+FASE C — INTERFAZ DE USUARIO, ALERTAS LEGALES, TICKETS Y REPORTES (SOLO CUOTA FIJA)
+================================================================================
+
+TAREA 7 (Error 2): Desbloquear y crear vista dedicada de `TributosView.tsx` para Cuota Fija
+Archivo: `src/components/TributosView.tsx` (líneas ~439-456)
+Acción requerida:
+- Elimina el bloqueo actual que muestra "Módulo Tributario Desactivado (Cuota Fija — No Tributa)".
+- En su lugar, cuando `isRegimenSimplificado()` sea `true`, renderiza una vista
+  dedicada para **Régimen Simplificado de Cuota Fija** (dejando intacta la vista
+  actual para `REGIMEN_GENERAL`) que incluya:
+  1) Panel de Semáforo Legal de Exclusión (conectado a `evaluarSemaforoExclusionCuotaFija`).
+  2) Tarjetas y tabla de Liquidación Mensual:
+     - Cuota Fija DGI asignada (-) Retenciones IR 2% acreditadas (=) Neto a pagar DGI y Saldo a favor arrastrado.
+     - IMI Municipal (1% o cuota fija municipal) (-) Retenciones IMI 1% acreditadas (=) Neto a pagar Alcaldía.
+     - Resumen de Obligaciones Patronales (INSS 21.5%/7%, INATEC 2% e IR Laboral si aplica).
+  3) Botones funcionales conectados al motor contable:
+     - "Provisionar Cuota Fija e IMI del Mes" -> llama a `autoAccountCuotaFijaProvision`.
+     - "Registrar Pago / Acreditación de Impuestos" -> llama a `autoAccountCuotaFijaTaxPayment`
+       (permitiendo aplicar constancias del 2% y 1%).
+  4) Ocultar explícitamente las pestañas/secciones de IVA (VET), Anticipo PMD
+     (1%/2%/3%), Retenciones de Compras e IR Anual 30%.
+
+TAREA 8 (Error 8): Completar Semáforo Legal de Cuota Fija y mostrarlo en el Dashboard
+Archivos: `src/services/taxCalculationEngine.ts` (líneas ~467-552),
+          `src/lib/fiscalConfig.ts` (líneas ~26-31) y
+          `src/components/DashboardView.tsx`
+Acción requerida:
+- Corrige las citas legales en comentarios y mensajes de alerta:
+  * Requisitos de ventas <= C$ 100,000/mes e inventario <= C$ 500,000: **Art. 251 LCT** (no Art. 247).
+  * Exclusiones subjetivas (Personas Jurídicas, importadores, exportadores, centros comerciales): **Art. 249 LCT** (no Art. 245).
+  * Traslado obligatorio al Régimen General: **Art. 256 LCT**.
+- Agrega las siguientes reglas al evaluador `evaluarSemaforoExclusionCuotaFija`:
+  1) Alerta AMARILLA preventiva cuando ventas del mes >= C$ 80,000.00 (80% del tope).
+  2) Alerta ROJA cuando ventas del mes > C$ 100,000.00 o inventario al costo > C$ 500,000.00.
+  3) Alerta CRÍTICA DE TRASLADO OBLIGATORIO (Art. 256 LCT): calcular promedio móvil
+     de ventas brutas de los últimos **6 meses consecutivos**. Si el promedio > C$ 100,000.00,
+     emitir alerta: "Obligación legal de notificar traslado al Régimen General en
+     los próximos 30 días calendario (Art. 256 Ley N.° 822)".
+  4) Alerta por actividades excluidas (Art. 249 LCT) si se detectan importaciones
+     o exportaciones.
+- En `src/components/DashboardView.tsx`:
+  * Renderiza un widget compacto y visible del **Semáforo de Topes Cuota Fija**
+    (Ventas del mes vs C$ 100,000, Promedio 6 meses y Saldo Inventario vs C$ 500,000)
+    ÚNICAMENTE cuando el régimen activo sea `CUOTA_FIJA`.
+
+TAREA 9 (Error 9): Ajustar `TicketComprobante.tsx` y `CreditDebitNotesView.tsx` para Cuota Fija
+Archivos: `src/components/TicketComprobante.tsx` (líneas ~254-257, ~310-315) y
+          `src/components/CreditDebitNotesView.tsx` (líneas ~183-199)
+Acción requerida:
+- En `TicketComprobante.tsx`: importa `isRegimenSimplificado` y `CUOTA_FIJA_LEYENDA_LEGAL`.
+  Cuando el régimen sea `CUOTA_FIJA`:
+  * Oculta la fila de `IVA` en totales y las etiquetas `IVA 15%` en cada ítem.
+  * Imprime `CUOTA_FIJA_LEYENDA_LEGAL` ("Contribuyente del Régimen Simplificado de Cuota Fija — No traslada IVA") en el pie del ticket (igual que `ticketPdf.ts`).
+- En `CreditDebitNotesView.tsx`: cuando `isRegimenSimplificado()` sea `true`,
+  fuerza `finalTaxTotal = 0` y oculta el desglose de IVA.
+
+TAREA 10 (Error 10): Bifurcar `generateFiscalCSV` para exportar formato real de Cuota Fija
+Archivo: `src/lib/fiscalConfig.ts` (líneas ~639-662)
+Acción requerida:
+- Agrega `regimenFiscal?: string` a `CalculationResult`.
+- En `generateFiscalCSV`, si el resultado corresponde a `CUOTA_FIJA`, genera un
+  CSV limpio y verídico con las filas:
+  * Ingresos Brutos del Período
+  * Compras Totales (IVA Incluido al Costo)
+  * Cuota Fija Mensual DGI
+  * (-) Retenciones IR 2% Acreditadas (DGI)
+  * (=) Neto a Pagar DGI / Saldo a Favor Arrastrado
+  * IMI Municipal Causado (1% o Cuota Fija Municipal)
+  * (-) Retenciones IMI 1% Acreditadas (Alcaldía)
+  * (=) Neto a Pagar Alcaldía
+- Deja exactamente igual el formato CSV de `REGIMEN_GENERAL`.
+
+TAREA 11 (Error 11): Corregir fecha de provisión mensual y umbral INSS de 50 trabajadores
+Archivos: `src/services/accountingEngine.ts` (línea ~4190) y
+          `src/services/taxCalculationEngine.ts` (líneas ~278 y ~292)
+Acción requerida:
+- En `autoAccountCuotaFijaProvision` (`accountingEngine.ts`): reemplaza la fecha
+  fija `${params.periodo}-28` por el último día real del mes (`new Date(year, month, 0).getDate()`),
+  usando el mismo helper que ya funciona en `liquidarIvaMensual`.
+- En `taxCalculationEngine.ts`: estandariza el umbral de tasa patronal INSS
+  conforme al Decreto 06-2019 y `payrollService.ts`:
+  * `< 50` trabajadores -> `21.5%`
+  * `>= 50` trabajadores -> `22.5%`
+
+================================================================================
+FASE D — VALIDACIÓN Y PRUEBAS AUTOMATIZADAS (OBLIGATORIO)
+================================================================================
+Actualiza `src/tests/cuotaFija.test.ts` agregando casos de prueba unitarios para:
+1. Venta en `CUOTA_FIJA` a cliente del Régimen General con retención recibida del
+   2% IR y 1% IMI: verificar que `IVA = 0`, que `1106-01-0004` y `1106-02-0001`
+   reciben los débitos correctos, que Ventas (`4101-05`) recibe el 100% y que el
+   asiento cuadra.
+2. Pago de Cuota Fija (`autoAccountCuotaFijaTaxPayment`) acreditando retenciones
+   del 2% (tanto pago parcial en efectivo como cobertura total con efectivo = C$ 0.00
+   y cálculo de saldo a favor arrastrado para el mes siguiente).
+3. Pago de planilla INSS (`autoAccountPayrollTaxPayment`) dejando en C$ 0.00 tanto
+   `2105-01-0002` (Laboral 7%) como `2105-01-0003` (Patronal 21.5%).
+4. Devolución a proveedor en `CUOTA_FIJA` sin tocar `1106-01-0001` (IVA Crédito).
+5. Bloqueo efectivo de `liquidarIvaMensual` en `CUOTA_FIJA`.
+6. Semáforo legal disparando alerta amarilla (>= C$ 80,000), roja (> C$ 100,000)
+   y crítica por promedio móvil de 6 meses consecutivos > C$ 100,000 (Art. 256 LCT).
+
+Finalmente, ejecuta TODA la suite de pruebas del proyecto y confirma que:
+- 100% de las pruebas de `cuotaFija.test.ts` pasan.
+- 100% de las pruebas de `REGIMEN_GENERAL` (`accounting.test.ts`,
+  `taxCalculation.test.ts`, `payroll.test.ts`, `inventoryCosting.test.ts`) siguen
+  pasando sin una sola regresión.
+================================================================================
+FIN DE LAS INDICACIONES
+================================================================================

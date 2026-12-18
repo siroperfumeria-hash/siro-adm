@@ -1,0 +1,354 @@
+{
+  "entities": {
+    "usuarios": {
+      "title": "Usuarios del Sistema",
+      "description": "Cuentas de acceso RBAC gestionadas exclusivamente en servidor",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    },
+    "productos": {
+      "title": "Productos e Inventario",
+      "description": "Catálogo de productos, precios y existencias",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" },
+        "stock": { "type": "number" }
+      }
+    },
+    "clientes": {
+      "title": "Clientes",
+      "description": "Directorio de clientes y saldos CxC",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "ruc": { "type": "string" }
+      }
+    },
+    "ventas": {
+      "title": "Ventas y Facturación",
+      "description": "Registro de facturas, proformas y ventas POS",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "total": { "type": "number" }
+      }
+    },
+    "proveedores": {
+      "title": "Proveedores",
+      "description": "Proveedores y cuentas por pagar",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "ruc": { "type": "string" }
+      }
+    },
+    "compras": {
+      "title": "Compras",
+      "description": "Registro de compras e insumos",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "total": { "type": "number" }
+      }
+    },
+    "ordenes_compra": {
+      "title": "Órdenes de Compra",
+      "description": "Órdenes de compra emitidas a proveedores",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "orderNumber": { "type": "string" },
+        "total": { "type": "number" }
+      }
+    },
+    "notas_credito_debito": {
+      "title": "Notas de Crédito y Débito",
+      "description": "Notas de ajuste fiscal sobre facturas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "numero": { "type": "string" },
+        "total": { "type": "number" }
+      }
+    },
+    "gastos": {
+      "title": "Gastos Operativos",
+      "description": "Registro de gastos, egresos y retenciones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "monto": { "type": "number" },
+        "concepto": { "type": "string" }
+      }
+    },
+    "personal": {
+      "title": "Personal y Empleados",
+      "description": "Directorio de colaboradores y contratos",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nombre": { "type": "string" }
+      }
+    },
+    "planillas": {
+      "title": "Nómina y Planillas",
+      "description": "Planillas salariales mensuales confidenciales",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "periodo": { "type": "string" },
+        "totalNeto": { "type": "number" }
+      }
+    },
+    "cuentas_contables": {
+      "title": "Catálogo de Cuentas Contables",
+      "description": "Cuentas contables del plan general",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "codigo": { "type": "string" },
+        "nombre": { "type": "string" }
+      }
+    },
+    "asientos_contables": {
+      "title": "Asientos Contables",
+      "description": "Libro diario contable con doble partida y hash criptográfico",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "numeroAsiento": { "type": "string" },
+        "hash": { "type": "string" }
+      }
+    },
+    "cajas": {
+      "title": "Cajas y Efectivo",
+      "description": "Estado y saldos de cajas registradoras",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nombre": { "type": "string" },
+        "saldoActual": { "type": "number" }
+      }
+    },
+    "movimientosCaja": {
+      "title": "Movimientos de Caja",
+      "description": "Entradas y salidas de efectivo en caja",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "monto": { "type": "number" },
+        "tipo": { "type": "string" }
+      }
+    },
+    "arqueos_caja": {
+      "title": "Arqueos de Caja",
+      "description": "Cierres y arqueos físicos de caja",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fecha": { "type": "string" }
+      }
+    },
+    "cuentasBancarias": {
+      "title": "Cuentas Bancarias",
+      "description": "Cuentas bancarias empresariales",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nombre": { "type": "string" },
+        "saldo": { "type": "number" }
+      }
+    },
+    "movimientosBancos": {
+      "title": "Movimientos Bancarios",
+      "description": "Depósitos, retiros y conciliaciones bancarias",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "monto": { "type": "number" }
+      }
+    },
+    "tributos": {
+      "title": "Tributos Fiscales",
+      "description": "Liquidaciones IVA, IR e IMI",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "periodo": { "type": "string" }
+      }
+    },
+    "parametros_generales": {
+      "title": "Parámetros Generales",
+      "description": "Configuración tributaria y de empresa",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ruc": { "type": "string" },
+        "monedaPrincipal": { "type": "string" }
+      }
+    },
+    "respaldos_automaticos": {
+      "title": "Respaldos Automáticos",
+      "description": "Snapshots cifrados de respaldo del sistema",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fechaGeneracion": { "type": "string" }
+      }
+    },
+    "logsAuditoria": {
+      "title": "Logs de Auditoría Inmutables",
+      "description": "Bitácora append-only con encadenamiento SHA-256 a prueba de manipulaciones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "accion": { "type": "string" },
+        "hash": { "type": "string" },
+        "prevHash": { "type": "string" }
+      }
+    },
+    "fcm_tokens": {
+      "title": "Suscripciones Push FCM",
+      "description": "Tokens de registro Web Push (Firebase Cloud Messaging) vinculados a usuarios RBAC vía servidor",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "role": { "type": "string" },
+        "token": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "deviceLabel": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "push_alert_history": {
+      "title": "Historial y Deduplicación Push FCM",
+      "description": "Control de alertas enviadas por vencimiento de facturas o inventario bajo para evitar duplicados",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "alertId": { "type": "string" },
+        "category": { "type": "string" },
+        "kind": { "type": "string" },
+        "sentDate": { "type": "string" },
+        "sentAt": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/usuarios/{userId}": {
+      "schema": { "$ref": "#/entities/usuarios" },
+      "description": "Acceso exclusivo servidor (Admin SDK); lectura/escritura directa de cliente bloqueada."
+    },
+    "/productos/{productoId}": {
+      "schema": { "$ref": "#/entities/productos" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/clientes/{clienteId}": {
+      "schema": { "$ref": "#/entities/clientes" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/ventas/{ventaId}": {
+      "schema": { "$ref": "#/entities/ventas" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/proveedores/{proveedorId}": {
+      "schema": { "$ref": "#/entities/proveedores" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/compras/{compraId}": {
+      "schema": { "$ref": "#/entities/compras" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/ordenes_compra/{ordenId}": {
+      "schema": { "$ref": "#/entities/ordenes_compra" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/notas_credito_debito/{notaId}": {
+      "schema": { "$ref": "#/entities/notas_credito_debito" },
+      "description": "Sincronizado mediante /api/sync con JWT y RBAC."
+    },
+    "/gastos/{gastoId}": {
+      "schema": { "$ref": "#/entities/gastos" },
+      "description": "Gestionado por endpoints autenticados de gastos."
+    },
+    "/personal/{personalId}": {
+      "schema": { "$ref": "#/entities/personal" },
+      "description": "Datos sensibles de RRHH protegidos por servidor."
+    },
+    "/planillas/{planillaId}": {
+      "schema": { "$ref": "#/entities/planillas" },
+      "description": "Nómina confidencial protegida por servidor."
+    },
+    "/cuentas_contables/{cuentaId}": {
+      "schema": { "$ref": "#/entities/cuentas_contables" },
+      "description": "Catálogo contable sincronizado por servidor."
+    },
+    "/asientos_contables/{asientoId}": {
+      "schema": { "$ref": "#/entities/asientos_contables" },
+      "description": "Libro diario contable protegido por servidor."
+    },
+    "/asientosContables/{asientoId}": {
+      "schema": { "$ref": "#/entities/asientos_contables" },
+      "description": "Colección espejo de asientos contables sincronizada por servidor."
+    },
+    "/cajas/{cajaId}": {
+      "schema": { "$ref": "#/entities/cajas" },
+      "description": "Cajas operativas sincronizadas por servidor."
+    },
+    "/movimientosCaja/{movimientoId}": {
+      "schema": { "$ref": "#/entities/movimientosCaja" },
+      "description": "Movimientos de efectivo en caja."
+    },
+    "/arqueos_caja/{arqueoId}": {
+      "schema": { "$ref": "#/entities/arqueos_caja" },
+      "description": "Arqueos de caja."
+    },
+    "/cuentasBancarias/{cuentaId}": {
+      "schema": { "$ref": "#/entities/cuentasBancarias" },
+      "description": "Cuentas bancarias protegidas por servidor."
+    },
+    "/movimientosBancos/{movId}": {
+      "schema": { "$ref": "#/entities/movimientosBancos" },
+      "description": "Movimientos bancarios protegidos por servidor."
+    },
+    "/tributos/{tributoId}": {
+      "schema": { "$ref": "#/entities/tributos" },
+      "description": "Declaraciones y borradores tributarios."
+    },
+    "/parametros_generales/{paramId}": {
+      "schema": { "$ref": "#/entities/parametros_generales" },
+      "description": "Parámetros generales protegidos por servidor."
+    },
+    "/respaldos_automaticos/{backupId}": {
+      "schema": { "$ref": "#/entities/respaldos_automaticos" },
+      "description": "Respaldos automáticos protegidos por servidor."
+    },
+    "/logsAuditoria/{logId}": {
+      "schema": { "$ref": "#/entities/logsAuditoria" },
+      "description": "Bitácora inmutable de auditoría."
+    },
+    "/fcm_tokens/{tokenHashId}": {
+      "schema": { "$ref": "#/entities/fcm_tokens" },
+      "description": "Dispositivos suscritos a notificaciones push FCM gestionados exclusivamente por servidor."
+    },
+    "/push_alert_history/{historyId}": {
+      "schema": { "$ref": "#/entities/push_alert_history" },
+      "description": "Bitácora de deduplicación y envíos push gestionada exclusivamente por servidor."
+    }
+  }
+}
