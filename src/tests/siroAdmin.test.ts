@@ -10,6 +10,7 @@ import {
   executeAtomicRedeem,
   executeAtomicSpin,
   generateClubCodes,
+  issueClubCodeForSale,
   isValidSiroCodeFormat,
   restoreProbabilityVersion,
   validateAndSaveProbabilities,
@@ -251,6 +252,83 @@ async function runUnitTests() {
     blockedExpiredSpin = true;
   }
   assert(blockedExpiredSpin, 'executeAtomicSpin rechaza códigos vencidos');
+
+  // 7. issueClubCodeForSale reuses existing DISPONIBLE codes, marks HABILITADO, never repeats, and fails when pool is empty
+  const poolCodes = gen.codes.slice(1).map((c) => c.code);
+  const firstAssigned = await issueClubCodeForSale(store, {
+    orderRef: 'FAC-VOUCHER-01',
+    clientName: 'Cliente Uno',
+    actor: 'tester',
+  });
+  assert(
+    poolCodes.includes(firstAssigned.code) &&
+      firstAssigned.status === 'HABILITADO' &&
+      firstAssigned.orderRef === 'FAC-VOUCHER-01',
+    'issueClubCodeForSale reutiliza un código existente y lo marca como HABILITADO'
+  );
+
+  const sameInvoiceAgain = await issueClubCodeForSale(store, {
+    orderRef: 'FAC-VOUCHER-01',
+    actor: 'tester',
+  });
+  assert(
+    sameInvoiceAgain.code === firstAssigned.code,
+    'issueClubCodeForSale es idempotente para la misma factura'
+  );
+
+  let blockedReuse = false;
+  try {
+    await issueClubCodeForSale(store, {
+      orderRef: 'FAC-VOUCHER-99',
+      code: firstAssigned.code,
+      actor: 'tester',
+    });
+  } catch {
+    blockedReuse = true;
+  }
+  assert(blockedReuse, 'issueClubCodeForSale impide repetir un código ya habilitado en otra factura');
+
+  // Spin & redeem directly on a HABILITADO code
+  const enabledSpin = await executeAtomicSpin(store, firstAssigned.code, { actor: 'tester' });
+  assert(
+    enabledSpin.code.status === 'RECLAMADO',
+    'executeAtomicSpin permite girar la ruleta con un código HABILITADO'
+  );
+  const enabledRedeem = await executeAtomicRedeem(store, {
+    code: firstAssigned.code,
+    orderRef: 'FAC-VOUCHER-02',
+    saleSubtotal: 500,
+    actor: 'tester',
+  });
+  assert(
+    enabledRedeem.code.status === 'UTILIZADO',
+    'executeAtomicRedeem permite canjear un código previamente HABILITADO'
+  );
+
+  // Consume remaining 3 available codes and verify 5th call rejects (never invents)
+  const assignedSet = new Set<string>([firstAssigned.code]);
+  for (let idx = 2; idx <= 4; idx++) {
+    const nextAssigned = await issueClubCodeForSale(store, {
+      orderRef: `FAC-VOUCHER-0${idx}`,
+      actor: 'tester',
+    });
+    assert(
+      !assignedSet.has(nextAssigned.code) && poolCodes.includes(nextAssigned.code),
+      `issueClubCodeForSale asigna código único existente #${idx}`
+    );
+    assignedSet.add(nextAssigned.code);
+  }
+
+  let blockedEmptyPool = false;
+  try {
+    await issueClubCodeForSale(store, {
+      orderRef: 'FAC-VOUCHER-EMPTY',
+      actor: 'tester',
+    });
+  } catch {
+    blockedEmptyPool = true;
+  }
+  assert(blockedEmptyPool, 'issueClubCodeForSale no inventa códigos cuando el pool está vacío');
 }
 
 async function runLiveApiAndWsTests() {

@@ -26,6 +26,7 @@ import {
   executeAtomicSpin,
   exportCodesToCsv,
   generateClubCodes,
+  issueClubCodeForSale,
   normalizeSiroCode,
   restoreProbabilityVersion,
   validateAndSaveProbabilities,
@@ -1770,6 +1771,41 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         res.status(201).json(result);
       } catch (e: any) {
         res.status(400).json({ error: e?.message || 'Error generando códigos SIRO CLUB' });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/club/codes/issue-for-sale',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['ventas.crear', 'siro_club.codigos', 'siro_club.canjear']),
+    async (req: AuthRequest, res) => {
+      try {
+        const b = sanitizeInputValueDeep(req.body || {});
+        const orderRef = sanitizePlainText(b.orderRef || 'VENTA', 80).trim();
+        const enabled = await issueClubCodeForSale(storeAdapter, {
+          orderRef,
+          code: b.code ? String(b.code) : undefined,
+          clientName: b.clientName ? String(b.clientName) : undefined,
+          validityDays: b.validityDays !== undefined ? Number(b.validityDays) : undefined,
+          channel: b.channel ? String(b.channel) : 'VENTA_POS',
+          notes: b.notes ? String(b.notes) : undefined,
+          actor: req.user?.email || 'VENTAS',
+        });
+        await deps.recordAudit({
+          usuario: req.user?.email || 'VENTAS',
+          rol: req.user?.role,
+          accion: 'HABILITAR_CODIGO_SIRO_CLUB_VENTA',
+          modulo: 'SIRO_CLUB',
+          tabla: 'siro_club_codes',
+          registroId: enabled.id,
+          detalle: { code: enabled.code, status: enabled.status, orderRef },
+        });
+        emitRealtime('siro_club', 'code_enabled_for_sale', enabled.id, req.user?.email, `${enabled.code} · ${orderRef}`);
+        res.status(200).json({ code: enabled });
+      } catch (e: any) {
+        const status = Number(e?.statusCode) === 409 ? 409 : 400;
+        res.status(status).json({ error: e?.message || 'Error habilitando código SIRO CLUB para la venta' });
       }
     }
   );

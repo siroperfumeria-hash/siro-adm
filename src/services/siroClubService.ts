@@ -68,6 +68,36 @@ export function generateUniqueSiroCode(existingCodes: Set<string>): string {
   throw new Error('No se pudo generar un código SIRO único después de varios intentos.');
 }
 
+async function collectUsedInvoiceCodes(
+  store: SiroClubStoreAdapter,
+  excludeOrderRef?: string
+): Promise<Set<string>> {
+  const used = new Set<string>();
+  try {
+    const invoices = (await store.getCollection('ventas')) as Array<{
+      number?: string;
+      siroClubIssuedCode?: string;
+      siroClubCode?: string;
+    }>;
+    const normExclude = excludeOrderRef ? excludeOrderRef.trim().toUpperCase() : '';
+    for (const inv of invoices || []) {
+      const invNum = String(inv?.number || '').trim().toUpperCase();
+      if (normExclude && invNum && invNum === normExclude) continue;
+      if (inv?.siroClubIssuedCode) {
+        const norm = normalizeSiroCode(inv.siroClubIssuedCode);
+        if (norm) used.add(norm);
+      }
+      if (inv?.siroClubCode) {
+        const norm = normalizeSiroCode(inv.siroClubCode);
+        if (norm) used.add(norm);
+      }
+    }
+  } catch {
+    // If ventas collection is unavailable in isolated unit tests, proceed safely
+  }
+  return used;
+}
+
 export function computeEffectiveCodeStatus(code: SiroClubCode, nowMs = Date.now()): SiroClubCodeStatus {
   if (code.status === 'DESACTIVADO' || code.status === 'UTILIZADO' || code.status === 'VENCIDO') {
     return code.status;
@@ -77,6 +107,11 @@ export function computeEffectiveCodeStatus(code: SiroClubCode, nowMs = Date.now(
     if (Number.isFinite(exp) && exp <= nowMs) {
       return 'VENCIDO';
     }
+  }
+  // Treat legacy codes previously issued with an orderRef while still DISPONIBLE as HABILITADO
+  // so they can never be reassigned to another voucher/sale.
+  if (code.status === 'DISPONIBLE' && String(code.orderRef || '').trim().length > 0) {
+    return 'HABILITADO';
   }
   return code.status;
 }
@@ -138,40 +173,389 @@ export async function generateClubCodes(
     actor: string;
   }
 ): Promise<{ codes: SiroClubCode[]; batchId: string }> {
-  const qty = Math.min(500, Math.max(1, Math.floor(Number(params.quantity) || 1)));
-  const existing = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
-  const existingSet = new Set(existing.map((c) => normalizeSiroCode(c.code)));
-  const batchId = `BATCH-${Date.now()}-${generateSiroCodeSegment(4)}`;
-  const nowIso = new Date().toISOString();
+  return withClubLock(async () => {
+    const qty = Math.min(500, Math.max(1, Math.floor(Number(params.quantity) || 1)));
+    const existing = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
+    const usedInInvoices = await collectUsedInvoiceCodes(store);
+    const existingSet = new Set<string>([
+      ...existing.map((c) => normalizeSiroCode(c.code)),
+      ...usedInInvoices,
+    ]);
+    const batchId = `BATCH-${Date.now()}-${generateSiroCodeSegment(4)}`;
+    const nowIso = new Date().toISOString();
 
-  const created: SiroClubCode[] = [];
-  for (let i = 0; i < qty; i++) {
-    const codeStr = generateUniqueSiroCode(existingSet);
-    const id = `sc_${Date.now()}_${i}_${generateSiroCodeSegment(4).toLowerCase()}`;
-    const doc: SiroClubCode = {
-      id,
-      code: codeStr,
-      status: 'DISPONIBLE',
-      batchId,
-      issuedAt: nowIso,
-      expiresAt: params.expiresAt ? new Date(params.expiresAt).toISOString() : undefined,
-      channel: sanitizePlainText(params.channel || 'TIENDA_FISICA', 80),
-      notes: params.notes ? sanitizePlainText(params.notes, 240) : undefined,
-      createdBy: params.actor,
+    const created: SiroClubCode[] = [];
+    for (let i = 0; i < qty; i++) {
+      const codeStr = generateUniqueSiroCode(existingSet);
+      const id = `sc_${Date.now()}_${i}_${generateSiroCodeSegment(4).toLowerCase()}`;
+      const doc: SiroClubCode = {
+        id,
+        code: codeStr,
+        status: 'DISPONIBLE',
+        batchId,
+        issuedAt: nowIso,
+        expiresAt: params.expiresAt ? new Date(params.expiresAt).toISOString() : undefined,
+        channel: sanitizePlainText(params.channel || 'TIENDA_FISICA', 80),
+        notes: params.notes ? sanitizePlainText(params.notes, 240) : undefined,
+        createdBy: params.actor,
+        history: [
+          {
+            at: nowIso,
+            action: 'GENERADO',
+            actor: params.actor,
+            details: `Lote ${batchId}`,
+          },
+        ],
+      };
+      await store.setDoc('siro_club_codes', id, doc, false);
+      created.push(doc);
+    }
+
+    return { codes: created, batchId };
+  });
+}
+
+function mapPgRowToSiroClubCode(row: any, nowIso: string): SiroClubCode {
+  return {
+    id: String(row.source_id || row.id),
+    code: normalizeSiroCode(row.code),
+    status: String(row.status || 'DISPONIBLE') as SiroClubCodeStatus,
+    batchId: row.batch_id || undefined,
+    prizeId: row.prize_id || undefined,
+    prizeName: row.prize_name || undefined,
+    prizeType: (row.prize_type || undefined) as SiroClubPrizeType | undefined,
+    discountPercent: row.discount_percent !== null && row.discount_percent !== undefined ? Number(row.discount_percent) : undefined,
+    discountAmount: row.discount_amount !== null && row.discount_amount !== undefined ? Number(row.discount_amount) : undefined,
+    issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : nowIso,
+    expiresAt: row.expires_at ? new Date(row.expires_at).toISOString() : undefined,
+    claimedAt: row.claimed_at ? new Date(row.claimed_at).toISOString() : undefined,
+    redeemedAt: row.redeemed_at ? new Date(row.redeemed_at).toISOString() : undefined,
+    orderRef: row.order_ref || undefined,
+    channel: row.channel || undefined,
+    notes: row.notes || undefined,
+    createdBy: row.created_by || undefined,
+    history: Array.isArray(row.history_json) ? row.history_json : [],
+  };
+}
+
+function createClubConflictError(message: string): Error & { statusCode: number } {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.statusCode = 409;
+  return err;
+}
+
+/**
+ * Assigns and enables an EXISTING unused SIRO CLUB code for a sale/voucher.
+ * Never invents new random codes, guarantees no repetition, and transitions DISPONIBLE -> HABILITADO.
+ */
+export async function issueClubCodeForSale(
+  store: SiroClubStoreAdapter,
+  params: {
+    orderRef: string;
+    code?: string;
+    clientName?: string;
+    validityDays?: number;
+    channel?: string;
+    notes?: string;
+    actor: string;
+  }
+): Promise<SiroClubCode> {
+  return withClubLock(async () => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
+    const cleanRef = sanitizePlainText(params.orderRef || 'VENTA', 80).trim() || 'VENTA';
+    const isSpecificRef = cleanRef.toUpperCase() !== 'VENTA';
+    const cleanClient = sanitizePlainText(params.clientName || '', 120).trim();
+    const requestedCode = params.code ? normalizeSiroCode(params.code) : '';
+    const days = Number(params.validityDays);
+    const computedExpiresAt =
+      Number.isFinite(days) && days > 0
+        ? new Date(nowMs + Math.min(3650, Math.round(days)) * 86_400_000).toISOString()
+        : undefined;
+
+    if (requestedCode && !isValidSiroCodeFormat(requestedCode)) {
+      throw new Error('Formato de código inválido. Debe ser SIRO-XXXX-XXXX.');
+    }
+
+    const usedInOtherInvoices = await collectUsedInvoiceCodes(store, isSpecificRef ? cleanRef : undefined);
+    const pool = store.getPool?.();
+
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+
+        // Idempotency: if this exact invoice already has a code enabled (and caller didn't request a different code), reuse it.
+        if (isSpecificRef) {
+          const alreadyRes = await client.query(
+            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(order_ref)) = UPPER(TRIM($1)) ORDER BY issued_at ASC, id ASC LIMIT 1 FOR UPDATE`,
+            [cleanRef]
+          );
+          if (alreadyRes.rows && alreadyRes.rows.length > 0) {
+            const existingForSale = mapPgRowToSiroClubCode(alreadyRes.rows[0], nowIso);
+            if (!requestedCode || existingForSale.code === requestedCode) {
+              const eff = computeEffectiveCodeStatus(existingForSale, nowMs);
+              await client.query('COMMIT');
+              return { ...existingForSale, status: eff };
+            }
+          }
+        }
+
+        let targetRow: any = null;
+        if (requestedCode) {
+          const exactRes = await client.query(
+            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 FOR UPDATE LIMIT 1`,
+            [requestedCode]
+          );
+          if (!exactRes.rows || exactRes.rows.length === 0) {
+            throw createClubConflictError(
+              `El código ${requestedCode} no existe en SIRO CLUB. Genera el código primero o usa uno disponible.`
+            );
+          }
+          targetRow = exactRes.rows[0];
+          const mapped = mapPgRowToSiroClubCode(targetRow, nowIso);
+          const eff = computeEffectiveCodeStatus(mapped, nowMs);
+          if (mapped.orderRef && (!isSpecificRef || mapped.orderRef.toUpperCase() !== cleanRef.toUpperCase())) {
+            throw createClubConflictError(
+              `El código ${requestedCode} ya fue habilitado en el comprobante ${mapped.orderRef} y no se puede repetir.`
+            );
+          }
+          if (usedInOtherInvoices.has(requestedCode)) {
+            throw createClubConflictError(
+              `El código ${requestedCode} ya aparece en otra factura y no se puede repetir.`
+            );
+          }
+          if (eff === 'DESACTIVADO') {
+            throw createClubConflictError(`El código ${requestedCode} está desactivado.`);
+          }
+          if (eff === 'VENCIDO') {
+            throw createClubConflictError(`El código ${requestedCode} está vencido.`);
+          }
+          if (eff === 'UTILIZADO') {
+            throw createClubConflictError(`El código ${requestedCode} ya fue utilizado y canjeado.`);
+          }
+          if (eff === 'RECLAMADO') {
+            throw createClubConflictError(`El código ${requestedCode} ya giró la ruleta y no se puede reasignar.`);
+          }
+          if (eff === 'HABILITADO') {
+            await client.query('COMMIT');
+            return mapped;
+          }
+        } else {
+          const candidatesRes = await client.query(
+            `SELECT * FROM public.siro_club_codes
+             WHERE status = 'DISPONIBLE'
+               AND (order_ref IS NULL OR TRIM(order_ref) = '')
+               AND (expires_at IS NULL OR expires_at > NOW())
+             ORDER BY issued_at ASC, id ASC
+             FOR UPDATE SKIP LOCKED
+             LIMIT 100`
+          );
+          targetRow = (candidatesRes.rows || []).find(
+            (r: any) => !usedInOtherInvoices.has(normalizeSiroCode(r.code))
+          );
+          if (!targetRow) {
+            throw createClubConflictError(
+              'No hay códigos SIRO CLUB disponibles para asignar. Genera nuevos códigos en el módulo SIRO CLUB antes de incluirlos en un comprobante.'
+            );
+          }
+        }
+
+        const existingCode = mapPgRowToSiroClubCode(targetRow, nowIso);
+        const nextExpiresAt = existingCode.expiresAt || computedExpiresAt;
+        const nextChannel = sanitizePlainText(params.channel || existingCode.channel || 'VENTA_POS', 80);
+        const saleNote = params.notes
+          ? sanitizePlainText(params.notes, 240)
+          : cleanClient
+          ? `Habilitado en venta ${cleanRef} · Cliente: ${cleanClient}`
+          : `Habilitado en venta ${cleanRef}`;
+        const nextNotes = existingCode.notes && !existingCode.notes.includes(cleanRef)
+          ? sanitizePlainText(`${existingCode.notes} | ${saleNote}`, 240)
+          : saleNote;
+        const nextHistory = [
+          ...(Array.isArray(existingCode.history) ? existingCode.history : []),
+          {
+            at: nowIso,
+            action: 'HABILITADO',
+            actor: params.actor,
+            orderRef: cleanRef,
+            details: cleanClient
+              ? `Código habilitado en comprobante ${cleanRef} (${cleanClient})`
+              : `Código habilitado en comprobante ${cleanRef}`,
+          },
+        ];
+
+        await client.query(
+          `UPDATE public.siro_club_codes
+           SET status = 'HABILITADO',
+               order_ref = $1,
+               expires_at = $2,
+               channel = $3,
+               notes = $4,
+               history_json = $5::jsonb
+           WHERE id = $6`,
+          [
+            cleanRef,
+            nextExpiresAt || null,
+            nextChannel,
+            nextNotes,
+            JSON.stringify(nextHistory),
+            targetRow.id,
+          ]
+        );
+
+        const actId = `sact_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
+        await client.query(
+          `INSERT INTO public.siro_club_activations
+            (source_id, code_id, code, action, order_ref, actor, details, created_at)
+           VALUES ($1,$2,$3,'HABILITADO',$4,$5,$6,$7)`,
+          [
+            actId,
+            existingCode.id,
+            existingCode.code,
+            cleanRef,
+            params.actor,
+            cleanClient
+              ? `Habilitado en comprobante ${cleanRef} (${cleanClient})`
+              : `Habilitado en comprobante ${cleanRef}`,
+            nowIso,
+          ]
+        );
+
+        await client.query('COMMIT');
+        return {
+          ...existingCode,
+          status: 'HABILITADO',
+          orderRef: cleanRef,
+          expiresAt: nextExpiresAt,
+          channel: nextChannel,
+          notes: nextNotes,
+          history: nextHistory,
+        };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    // Local Isolated Storage fallback with serialized async lock
+    const allCodes = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
+
+    if (isSpecificRef) {
+      const existingForSale = allCodes.find(
+        (c) => String(c.orderRef || '').trim().toUpperCase() === cleanRef.toUpperCase()
+      );
+      if (existingForSale && (!requestedCode || normalizeSiroCode(existingForSale.code) === requestedCode)) {
+        return {
+          ...existingForSale,
+          status: computeEffectiveCodeStatus(existingForSale, nowMs),
+        };
+      }
+    }
+
+    let target: SiroClubCode | undefined;
+    if (requestedCode) {
+      target = allCodes.find((c) => normalizeSiroCode(c.code) === requestedCode);
+      if (!target) {
+        throw createClubConflictError(
+          `El código ${requestedCode} no existe en SIRO CLUB. Genera el código primero o usa uno disponible.`
+        );
+      }
+      const eff = computeEffectiveCodeStatus(target, nowMs);
+      if (target.orderRef && (!isSpecificRef || target.orderRef.trim().toUpperCase() !== cleanRef.toUpperCase())) {
+        throw createClubConflictError(
+          `El código ${requestedCode} ya fue habilitado en el comprobante ${target.orderRef} y no se puede repetir.`
+        );
+      }
+      if (usedInOtherInvoices.has(requestedCode)) {
+        throw createClubConflictError(
+          `El código ${requestedCode} ya aparece en otra factura y no se puede repetir.`
+        );
+      }
+      if (eff === 'DESACTIVADO') {
+        throw createClubConflictError(`El código ${requestedCode} está desactivado.`);
+      }
+      if (eff === 'VENCIDO') {
+        throw createClubConflictError(`El código ${requestedCode} está vencido.`);
+      }
+      if (eff === 'UTILIZADO') {
+        throw createClubConflictError(`El código ${requestedCode} ya fue utilizado y canjeado.`);
+      }
+      if (eff === 'RECLAMADO') {
+        throw createClubConflictError(`El código ${requestedCode} ya giró la ruleta y no se puede reasignar.`);
+      }
+      if (eff === 'HABILITADO') {
+        return { ...target, status: 'HABILITADO' };
+      }
+    } else {
+      const available = allCodes
+        .filter((c) => {
+          const eff = computeEffectiveCodeStatus(c, nowMs);
+          if (eff !== 'DISPONIBLE') return false;
+          if (String(c.orderRef || '').trim().length > 0) return false;
+          if (usedInOtherInvoices.has(normalizeSiroCode(c.code))) return false;
+          return true;
+        })
+        .sort((a, b) => Date.parse(a.issuedAt || '') - Date.parse(b.issuedAt || ''));
+
+      target = available[0];
+      if (!target) {
+        throw createClubConflictError(
+          'No hay códigos SIRO CLUB disponibles para asignar. Genera nuevos códigos en el módulo SIRO CLUB antes de incluirlos en un comprobante.'
+        );
+      }
+    }
+
+    const nextExpiresAt = target.expiresAt || computedExpiresAt;
+    const nextChannel = sanitizePlainText(params.channel || target.channel || 'VENTA_POS', 80);
+    const saleNote = params.notes
+      ? sanitizePlainText(params.notes, 240)
+      : cleanClient
+      ? `Habilitado en venta ${cleanRef} · Cliente: ${cleanClient}`
+      : `Habilitado en venta ${cleanRef}`;
+    const nextNotes = target.notes && !target.notes.includes(cleanRef)
+      ? sanitizePlainText(`${target.notes} | ${saleNote}`, 240)
+      : saleNote;
+
+    const updated: SiroClubCode = {
+      ...target,
+      code: normalizeSiroCode(target.code),
+      status: 'HABILITADO',
+      orderRef: cleanRef,
+      expiresAt: nextExpiresAt,
+      channel: nextChannel,
+      notes: nextNotes,
       history: [
+        ...(Array.isArray(target.history) ? target.history : []),
         {
           at: nowIso,
-          action: 'GENERADO',
+          action: 'HABILITADO',
           actor: params.actor,
-          details: `Lote ${batchId}`,
+          orderRef: cleanRef,
+          details: cleanClient
+            ? `Código habilitado en comprobante ${cleanRef} (${cleanClient})`
+            : `Código habilitado en comprobante ${cleanRef}`,
         },
       ],
     };
-    await store.setDoc('siro_club_codes', id, doc, false);
-    created.push(doc);
-  }
 
-  return { codes: created, batchId };
+    await store.setDoc('siro_club_codes', target.id, updated, false);
+    await recordActivation(store, {
+      codeId: updated.id,
+      code: updated.code,
+      action: 'HABILITADO',
+      orderRef: cleanRef,
+      actor: params.actor,
+      details: cleanClient
+        ? `Habilitado en comprobante ${cleanRef} (${cleanClient})`
+        : `Habilitado en comprobante ${cleanRef}`,
+    });
+
+    return updated;
+  });
 }
 
 export async function validateAndSaveProbabilities(
@@ -354,10 +738,10 @@ export async function validateClubCode(
   }
 
   const effective = computeEffectiveCodeStatus(found);
-  if (effective !== found.status) {
+  if (effective === 'VENCIDO' && found.status !== 'VENCIDO') {
     const updated: SiroClubCode = {
       ...found,
-      status: effective,
+      status: 'VENCIDO',
       history: [
         ...(Array.isArray(found.history) ? found.history : []),
         {
@@ -387,6 +771,8 @@ export async function validateClubCode(
     return { valid: false, reason: 'El código SIRO CLUB ha vencido.', code: found, effectiveStatus: effective };
   }
 
+  const normalizedFound: SiroClubCode = { ...found, status: effective };
+
   await recordActivation(store, {
     codeId: found.id,
     code: found.code,
@@ -394,6 +780,7 @@ export async function validateClubCode(
     prizeId: found.prizeId,
     prizeName: found.prizeName,
     discountPercent: found.discountPercent,
+    orderRef: found.orderRef,
     ipAddress: meta?.ipAddress,
     actor: meta?.actor || 'API',
     details: `Estado actual: ${effective}`,
@@ -401,7 +788,15 @@ export async function validateClubCode(
 
   return {
     valid: true,
-    code: found,
+    reason:
+      effective === 'HABILITADO'
+        ? `Código habilitado${found.orderRef ? ` en ${found.orderRef}` : ''}, listo para girar la ruleta.`
+        : effective === 'DISPONIBLE'
+        ? 'Código disponible en pool, listo para habilitar o girar la ruleta.'
+        : effective === 'RECLAMADO'
+        ? `Premio reclamado: ${found.prizeName || 'Beneficio SIRO CLUB'}.`
+        : undefined,
+    code: normalizedFound,
     effectiveStatus: effective,
   };
 }
@@ -447,7 +842,9 @@ export async function executeAtomicSpin(
         if (currentStatus === 'DESACTIVADO') throw new Error('Este código fue desactivado.');
         if (currentStatus === 'UTILIZADO') throw new Error('Este código ya fue utilizado.');
         if (currentStatus === 'RECLAMADO') throw new Error('Este código ya giró la ruleta y tiene un premio reclamado.');
-        if (currentStatus !== 'DISPONIBLE') throw new Error(`Estado inválido del código: ${currentStatus}`);
+        if (currentStatus !== 'DISPONIBLE' && currentStatus !== 'HABILITADO') {
+          throw new Error(`Estado inválido del código: ${currentStatus}`);
+        }
 
         const prizesRes = await client.query(
           `SELECT * FROM public.siro_club_prizes ORDER BY display_order ASC, id ASC FOR UPDATE`
@@ -852,6 +1249,7 @@ export function computeSiroClubStats(
 ): SiroClubStats {
   const nowMs = Date.now();
   let available = 0;
+  let enabled = 0;
   let claimed = 0;
   let redeemed = 0;
   let expired = 0;
@@ -862,6 +1260,7 @@ export function computeSiroClubStats(
   for (const c of codes) {
     const status = computeEffectiveCodeStatus(c, nowMs);
     if (status === 'DISPONIBLE') available++;
+    else if (status === 'HABILITADO') enabled++;
     else if (status === 'RECLAMADO') claimed++;
     else if (status === 'UTILIZADO') redeemed++;
     else if (status === 'VENCIDO') expired++;
@@ -905,6 +1304,7 @@ export function computeSiroClubStats(
   return {
     totalGenerated,
     available,
+    enabled,
     claimed,
     redeemed,
     expired,

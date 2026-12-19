@@ -1,70 +1,83 @@
 import { jsPDF } from 'jspdf';
 import { Invoice } from '../types';
 import { getRegimenFiscalERP, CUOTA_FIJA_LEYENDA_LEGAL } from './systemOptions';
+import { getInvoiceFormatConfig, clampLogoSizePx, type InvoiceFormatConfig } from './invoiceFormatConfig';
 
 export interface CompanyTicketInfo {
   nombreComercial: string;
   razonSocial: string;
+  marcaSecundaria: string;
+  eslogan: string;
+  sucursal: string;
   ruc: string;
   direccion: string;
   telefono: string;
+  whatsapp: string;
   email: string;
   sitioWeb: string;
+  redesSociales: string;
   regimen: string;
   autorizacionDgi: string;
   leyendaLegal: string;
   logoUrl: string;
+  logoSecundarioUrl: string;
+  format: InvoiceFormatConfig;
 }
 
-export function getCompanyTicketInfo(): CompanyTicketInfo {
-  const defaults: CompanyTicketInfo = {
-    nombreComercial: 'SIGMA COMERCIAL S.A.',
-    razonSocial: 'SIGMA COMERCIAL S.A.',
-    ruc: 'J0310000000000',
-    direccion: 'Pista Jean Paul Genie, Managua, Nicaragua',
-    telefono: '+505 2222-3333',
-    email: 'contacto@sigma.com.ni',
-    sitioWeb: 'https://sigma.com.ni',
-    regimen: 'Régimen General · IVA 15%',
-    autorizacionDgi: '',
-    leyendaLegal: '¡Gracias por su compra!',
-    logoUrl: '',
-  };
+export function getCompanyTicketInfo(overrideFormat?: InvoiceFormatConfig): CompanyTicketInfo {
+  const format = overrideFormat || getInvoiceFormatConfig();
+
+  let autorizacionDgi = '';
+  let regimen = 'Régimen Simplificado de Cuota Fija (Ley 822 Arts. 245–258)';
+  let leyendaLegal = CUOTA_FIJA_LEYENDA_LEGAL;
 
   try {
-    const raw = localStorage.getItem('erp_parametros_generales');
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return defaults;
-
-    const isCuotaFija = getRegimenFiscalERP(parsed) === 'CUOTA_FIJA';
-    const configuredLegend = String(parsed.facturacionDgiConfig?.leyendaLegal || defaults.leyendaLegal).trim();
-    const leyendaLegal = isCuotaFija
-      ? (configuredLegend.includes(CUOTA_FIJA_LEYENDA_LEGAL)
-          ? configuredLegend
-          : `${CUOTA_FIJA_LEYENDA_LEGAL}${configuredLegend && configuredLegend !== defaults.leyendaLegal ? ` · ${configuredLegend}` : ''}`)
-      : configuredLegend;
-
-    return {
-      nombreComercial: String(parsed.nombreComercial || parsed.razonSocial || defaults.nombreComercial).trim(),
-      razonSocial: String(parsed.razonSocial || parsed.nombreComercial || defaults.razonSocial).trim(),
-      ruc: String(parsed.ruc || defaults.ruc).trim(),
-      direccion: String(parsed.direccion || defaults.direccion).trim(),
-      telefono: String(parsed.telefono || defaults.telefono).trim(),
-      email: String(parsed.email || defaults.email).trim(),
-      sitioWeb: String(parsed.sitioWeb || '').trim(),
-      regimen: isCuotaFija
-        ? 'Régimen Simplificado de Cuota Fija (Ley 822 Arts. 245–258)'
-        : parsed.dgiContribuyente?.regimen
-        ? `${parsed.dgiContribuyente.regimen}${parsed.ivaConfig?.aplicarIva !== false ? ` · IVA ${parsed.ivaConfig?.tasaGeneral ?? 15}%` : ''}`
-        : defaults.regimen,
-      autorizacionDgi: String(parsed.facturacionDgiConfig?.numeroAutorizacion || '').trim(),
-      leyendaLegal,
-      logoUrl: String(parsed.logoUrl || '').trim(),
-    };
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('erp_parametros_generales') || localStorage.getItem('erp_parametros_empresa')
+        : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const isCuotaFija = getRegimenFiscalERP(parsed) === 'CUOTA_FIJA';
+        const configuredLegend = String(parsed.facturacionDgiConfig?.leyendaLegal || '').trim();
+        leyendaLegal = isCuotaFija
+          ? (configuredLegend && configuredLegend.includes(CUOTA_FIJA_LEYENDA_LEGAL)
+              ? configuredLegend
+              : CUOTA_FIJA_LEYENDA_LEGAL)
+          : configuredLegend || '¡Gracias por su compra!';
+        regimen = isCuotaFija
+          ? 'Régimen Simplificado de Cuota Fija (Ley 822 Arts. 245–258)'
+          : parsed.dgiContribuyente?.regimen
+          ? `${parsed.dgiContribuyente.regimen}${parsed.ivaConfig?.aplicarIva !== false ? ` · IVA ${parsed.ivaConfig?.tasaGeneral ?? 15}%` : ''}`
+          : regimen;
+        autorizacionDgi = String(parsed.facturacionDgiConfig?.numeroAutorizacion || '').trim();
+      }
+    }
   } catch {
-    return defaults;
+    // Use defaults
   }
+
+  return {
+    nombreComercial: format.nombreComercial,
+    razonSocial: format.razonSocial,
+    marcaSecundaria: format.marcaSecundaria,
+    eslogan: format.eslogan,
+    sucursal: format.sucursal,
+    ruc: format.ruc,
+    direccion: format.direccion,
+    telefono: format.telefono,
+    whatsapp: format.whatsapp,
+    email: format.email,
+    sitioWeb: format.sitioWeb,
+    redesSociales: format.redesSociales,
+    regimen,
+    autorizacionDgi,
+    leyendaLegal,
+    logoUrl: format.logoPrincipalUrl,
+    logoSecundarioUrl: format.logoSecundarioUrl,
+    format,
+  };
 }
 
 export function formatTicketDateTime(dateStr: string): string {
@@ -95,11 +108,32 @@ export function formatTicketMoney(amount: number, currency: 'NIO' | 'USD' = 'NIO
 
 export function getInvoiceStatusLabel(invoice: Invoice): string {
   if (invoice.documentType === 'proforma') return 'PROFORMA / COTIZACIÓN';
-  if (invoice.status === 'reembolsada') return 'ANULADA / REEMBOLSADA';
+  if (invoice.status === 'reembolsada' || invoice.status === 'anulada') return 'ANULADA / REEMBOLSADA';
   if (invoice.paymentTerm === 'Crédito') {
     return invoice.paymentStatus === 'pendiente_y_envio' ? 'CRÉDITO · CON ENVÍO' : 'VENTA A CRÉDITO';
   }
   return invoice.paymentStatus === 'cancelada_y_envio' ? 'CONTADO · PAGADO Y ENVÍO' : 'CONTADO · PAGADO';
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = String(hex || '#0f172a').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [15, 23, 42];
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 10);
+    return d.toLocaleDateString('es-NI', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  } catch {
+    return String(iso).slice(0, 10);
+  }
 }
 
 /**
@@ -121,6 +155,13 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
   iframe.style.visibility = 'hidden';
   document.body.appendChild(iframe);
 
+  const fmt = company.format || getInvoiceFormatConfig();
+  const isProforma = invoice.documentType === 'proforma';
+  const accentColor = isProforma ? '#4338ca' : fmt.accentColor || '#0f172a';
+  const logoHeightPx = clampLogoSizePx(fmt.logoSizePx, fmt.logoSize);
+  const secLogoHeightPx = Math.max(18, Math.round(logoHeightPx * 0.78));
+  const headerAlign = fmt.headerAlign === 'left' ? 'left' : 'center';
+
   const subtotalBruto = Number(invoice.subtotal || 0);
   const descuentoTotal = Number(invoice.discountTotal || 0);
   const hasRet = Number(invoice.totalRetenciones || 0) > 0;
@@ -132,7 +173,7 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
     invoice.paymentStatus === 'cancelada_y_envio' ||
     invoice.paymentStatus === 'pendiente_y_envio';
   const showPaymentDetails =
-    invoice.documentType !== 'proforma' &&
+    !isProforma &&
     (invoice.paymentTerm !== 'Crédito' || Number(invoice.amountPaid || 0) > 0);
   const ticketPhone = isDelivery ? (invoice.deliveryPhone || invoice.client?.phone || '') : '';
   const ticketAddress = isDelivery
@@ -143,6 +184,10 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
         '')
     : '';
   const ticketNote = (isDelivery && invoice.deliveryNotes) || invoice.notes || '';
+
+  const showSiroClubBlock =
+    fmt.mostrarSiroClub &&
+    (Boolean(invoice.siroClubIssuedCode) || Boolean(invoice.siroClubCode));
 
   const itemsHtml = (invoice.items || [])
     .map((item) => {
@@ -171,11 +216,31 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
     })
     .join('');
 
+  const logosHtml = `
+    ${
+      (fmt.mostrarLogoPrincipal && company.logoUrl) ||
+      (fmt.mostrarLogoSecundario && company.logoSecundarioUrl)
+        ? `<div class="logos-row ${headerAlign === 'left' ? 'logos-left' : 'logos-center'}">
+            ${
+              fmt.mostrarLogoPrincipal && company.logoUrl
+                ? `<img src="${escapeHtml(company.logoUrl)}" alt="${escapeHtml(company.nombreComercial)}" style="height:${logoHeightPx}px;max-width:${Math.min(250, Math.round(logoHeightPx * 3.8))}px;width:auto;object-fit:contain;" />`
+                : ''
+            }
+            ${
+              fmt.mostrarLogoSecundario && company.logoSecundarioUrl
+                ? `<img src="${escapeHtml(company.logoSecundarioUrl)}" alt="${escapeHtml(company.marcaSecundaria || 'Marca')}" style="height:${secLogoHeightPx}px;max-width:${Math.min(190, Math.round(logoHeightPx * 2.8))}px;width:auto;object-fit:contain;" />`
+                : ''
+            }
+          </div>`
+        : ''
+    }
+  `;
+
   const html = `<!DOCTYPE html>
   <html lang="es">
     <head>
       <meta charset="UTF-8" />
-      <title>${invoice.documentType === 'proforma' ? 'Proforma' : 'Factura'} ${escapeHtml(invoice.number)}</title>
+      <title>${isProforma ? 'Proforma' : 'Factura'} ${escapeHtml(invoice.number)}</title>
       <style>
         @page { margin: 8mm; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -190,15 +255,20 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
           width: 310px;
           margin: 0 auto;
           padding: 14px 12px;
-          border-top: 4px solid ${invoice.documentType === 'proforma' ? '#4338ca' : '#0f172a'};
+          border-top: ${fmt.templateStyle === 'minimalista' ? '1px solid' : '4px solid'} ${accentColor};
+          ${fmt.templateStyle === 'ejecutivo' ? 'border-left: 1px solid #e2e8f0; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;' : ''}
         }
-        .center { text-align: center; }
-        .company-name { font-size: 14px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: #0f172a; }
-        .muted { color: #475569; font-size: 9.5px; }
+        .hdr { text-align: ${headerAlign}; }
+        .logos-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+        .logos-center { justify-content: center; }
+        .logos-left { justify-content: flex-start; }
+        .company-name { font-size: 14px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: ${accentColor}; }
+        .brand-sub { font-size: 10px; font-weight: 700; color: #334155; letter-spacing: 0.03em; margin-top: 2px; }
+        .slogan { font-size: 9.5px; color: #64748b; font-style: italic; margin-top: 2px; }
+        .muted { color: #475569; font-size: 9.5px; margin-top: 1px; }
         .divider { border-top: 1px dashed #cbd5e1; margin: 10px 0; }
-        .divider-solid { border-top: 1px solid #0f172a; margin: 8px 0; }
         .doc-bar { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
-        .doc-title { font-size: 11px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; }
+        .doc-title { font-size: 11px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: ${accentColor}; }
         .doc-num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 800; }
         .kv { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 3px; font-size: 10px; }
         .kv .k { color: #475569; }
@@ -232,32 +302,51 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
         .c-und { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #475569; font-size: 9.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .c-unit { text-align: right; color: #334155; white-space: nowrap; }
         .c-sub { text-align: right; font-weight: 700; color: #0f172a; white-space: nowrap; }
-        .bold { font-weight: 700; }
-        .total-row { display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; padding-top: 5px; border-top: 1.5px solid #0f172a; margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+        .total-row { display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; padding-top: 5px; border-top: 1.5px solid ${accentColor}; margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: ${accentColor}; }
+        .club-box { border: 1px dashed #94a3b8; border-radius: 6px; padding: 8px; margin-top: 10px; text-align: center; background: #f8fafc; }
+        .club-title { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #334155; }
+        .club-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 900; letter-spacing: 0.08em; color: ${accentColor}; margin: 3px 0; }
+        .club-sub { font-size: 8.5px; color: #475569; }
         .footer { text-align: center; margin-top: 12px; font-size: 9.5px; color: #475569; }
         .thanks { font-weight: 800; color: #0f172a; font-size: 10.5px; margin-bottom: 3px; }
       </style>
     </head>
     <body>
       <div class="ticket">
-        <div class="center">
+        <div class="hdr">
+          ${logosHtml}
           <div class="company-name">${escapeHtml(company.nombreComercial)}</div>
-          <div class="muted">RUC: ${escapeHtml(company.ruc)}</div>
-          <div class="muted">${escapeHtml(company.direccion)}</div>
-          <div class="muted">Tel: ${escapeHtml(company.telefono)}${company.regimen ? ` · ${escapeHtml(company.regimen)}` : ''}</div>
+          ${fmt.mostrarMarcaSecundaria && company.marcaSecundaria ? `<div class="brand-sub">${escapeHtml(company.marcaSecundaria)}</div>` : ''}
+          ${company.eslogan ? `<div class="slogan">${escapeHtml(company.eslogan)}</div>` : ''}
+          ${fmt.mostrarRazonSocial && company.razonSocial && company.razonSocial !== company.nombreComercial ? `<div class="muted">${escapeHtml(company.razonSocial)}</div>` : ''}
+          ${fmt.mostrarRuc && company.ruc ? `<div class="muted">RUC: ${escapeHtml(company.ruc)}</div>` : ''}
+          ${company.sucursal ? `<div class="muted">Sucursal: ${escapeHtml(company.sucursal)}</div>` : ''}
+          ${fmt.mostrarDireccion && company.direccion ? `<div class="muted">${escapeHtml(company.direccion)}</div>` : ''}
+          ${
+            company.telefono || company.whatsapp
+              ? `<div class="muted">${[company.telefono ? `Tel: ${escapeHtml(company.telefono)}` : '', company.whatsapp ? `WhatsApp: ${escapeHtml(company.whatsapp)}` : ''].filter(Boolean).join(' · ')}</div>`
+              : ''
+          }
+          ${
+            (fmt.mostrarEmail && company.email) || (fmt.mostrarSitioWeb && company.sitioWeb)
+              ? `<div class="muted">${[fmt.mostrarEmail ? company.email : '', fmt.mostrarSitioWeb ? company.sitioWeb : ''].filter(Boolean).map(escapeHtml).join(' · ')}</div>`
+              : ''
+          }
+          ${fmt.mostrarRedesSociales && company.redesSociales ? `<div class="muted">${escapeHtml(company.redesSociales)}</div>` : ''}
+          ${fmt.mostrarRegimen && company.regimen ? `<div class="muted">${escapeHtml(company.regimen)}</div>` : ''}
           ${isCopy ? '<div class="muted" style="margin-top:4px;font-weight:700;">— COPIA DE COMPROBANTE —</div>' : ''}
         </div>
 
         <div class="divider"></div>
 
         <div class="doc-bar">
-          <span class="doc-title">${invoice.documentType === 'proforma' ? 'PROFORMA' : 'FACTURA'}</span>
+          <span class="doc-title">${escapeHtml(isProforma ? fmt.tituloProforma : fmt.tituloFactura)}</span>
           <span class="doc-num">${escapeHtml(invoice.number)}</span>
         </div>
         <div class="kv"><span class="k">Fecha:</span><span class="v">${escapeHtml(formatTicketDateTime(invoice.date))}</span></div>
         <div class="kv"><span class="k">Estado:</span><span class="v">${escapeHtml(getInvoiceStatusLabel(invoice))}</span></div>
         <div class="kv"><span class="k">Atendido por:</span><span class="v">${escapeHtml(invoice.sellerName || 'Caja')}</span></div>
-        ${invoice.documentType === 'proforma' && invoice.expirationDate ? `<div class="kv"><span class="k">Válida hasta:</span><span class="v">${escapeHtml(invoice.expirationDate)}</span></div>` : ''}
+        ${isProforma && invoice.expirationDate ? `<div class="kv"><span class="k">Válida hasta:</span><span class="v">${escapeHtml(invoice.expirationDate)}</span></div>` : ''}
 
         <div class="divider"></div>
 
@@ -309,9 +398,40 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
             : ''
         }
 
+        ${
+          showSiroClubBlock
+            ? `
+          <div class="club-box">
+            ${
+              invoice.siroClubIssuedCode
+                ? `
+              <div class="club-title">Código SIRO CLUB de tu Compra</div>
+              <div class="club-code">${escapeHtml(invoice.siroClubIssuedCode)}</div>
+              <div class="club-sub">
+                Participa en la ruleta o canjéalo en tu próxima visita
+                ${invoice.siroClubIssuedExpiresAt ? ` · Válido hasta ${escapeHtml(formatShortDate(invoice.siroClubIssuedExpiresAt))}` : ''}
+              </div>
+            `
+                : ''
+            }
+            ${
+              invoice.siroClubCode
+                ? `
+              <div class="club-title" style="${invoice.siroClubIssuedCode ? 'margin-top:6px;padding-top:6px;border-top:1px dashed #cbd5e1;' : ''}">Código SIRO CLUB Canjeado</div>
+              <div class="club-sub" style="font-family:monospace;font-weight:700;">${escapeHtml(invoice.siroClubCode)}${invoice.siroClubPrizeName ? ` · ${escapeHtml(invoice.siroClubPrizeName)}` : ''}</div>
+            `
+                : ''
+            }
+          </div>
+        `
+            : ''
+        }
+
         <div class="footer">
-          <div class="thanks">¡Gracias por su preferencia!</div>
+          <div class="thanks">${escapeHtml(fmt.mensajeGracias || '¡Gracias por su preferencia!')}</div>
+          ${fmt.mostrarLeyendaLegal && company.leyendaLegal ? `<div style="margin-top:2px;">${escapeHtml(company.leyendaLegal)}</div>` : ''}
           ${company.autorizacionDgi ? `<div>Aut. DGI: ${escapeHtml(company.autorizacionDgi)}</div>` : ''}
+          ${fmt.piePersonalizado ? `<div style="margin-top:3px;">${escapeHtml(fmt.piePersonalizado)}</div>` : ''}
           ${ticketNote ? `<div style="margin-top:3px;">Nota: ${escapeHtml(ticketNote)}</div>` : ''}
         </div>
       </div>
@@ -341,6 +461,7 @@ export function printTicketDocument(invoice: Invoice, company: CompanyTicketInfo
  * Genera y descarga un PDF profesional tamaño comprobante 80mm (adaptable al alto real)
  */
 export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, isCopy = false): void {
+  const fmt = company.format || getInvoiceFormatConfig();
   const items = invoice.items || [];
   const isDelivery =
     invoice.paymentStatus === 'cancelada_y_envio' ||
@@ -354,14 +475,31 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
         '')
     : '';
   const ticketNote = (isDelivery && invoice.deliveryNotes) || invoice.notes || '';
-  const baseHeight = 148;
+  const hasLogo = Boolean(fmt.mostrarLogoPrincipal && company.logoUrl && company.logoUrl.startsWith('data:image/'));
+  const hasSecondaryLogo = Boolean(fmt.mostrarLogoSecundario && company.logoSecundarioUrl && company.logoSecundarioUrl.startsWith('data:image/'));
+  const hasClubBlock = Boolean(fmt.mostrarSiroClub && (invoice.siroClubIssuedCode || invoice.siroClubCode));
+
+  const logoPx = clampLogoSizePx(fmt.logoSizePx, fmt.logoSize);
+  const pdfLogoH = Math.max(6, Math.min(30, Number((logoPx * 0.25).toFixed(1))));
+
+  const baseHeight = 158;
   const itemsHeight = items.length * 14;
   const extraHeight =
+    (hasLogo ? pdfLogoH + 7 : 0) +
+    (hasSecondaryLogo ? Math.round(pdfLogoH * 0.78) + 4 : 0) +
+    (company.marcaSecundaria ? 6 : 0) +
+    (company.eslogan ? 6 : 0) +
+    (fmt.mostrarDireccion && company.direccion ? 6 : 0) +
+    (fmt.mostrarEmail && company.email ? 4 : 0) +
+    (fmt.mostrarSitioWeb && company.sitioWeb ? 4 : 0) +
+    (fmt.mostrarRedesSociales && company.redesSociales ? 4 : 0) +
     (Number(invoice.totalRetenciones || 0) > 0 ? 18 : 0) +
     (Number(invoice.paidUSD || 0) > 0 ? 18 : 0) +
     (ticketAddress ? 12 : 0) +
+    (hasClubBlock ? 22 : 0) +
+    (fmt.piePersonalizado ? 12 : 0) +
     (ticketNote ? 10 : 0);
-  const pageHeight = Math.max(185, baseHeight + itemsHeight + extraHeight);
+  const pageHeight = Math.max(195, baseHeight + itemsHeight + extraHeight);
   const width = 80;
 
   const doc = new jsPDF({
@@ -373,38 +511,117 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
   const margin = 5;
   const rightX = width - margin;
   const centerX = width / 2;
-  let y = 8;
+  let y = 7;
 
   const isProforma = invoice.documentType === 'proforma';
+  const [ar, ag, ab] = isProforma ? [67, 56, 202] : hexToRgb(fmt.accentColor || '#0f172a');
+  const alignMode = fmt.headerAlign === 'left' ? 'left' : 'center';
+  const hdrX = alignMode === 'left' ? margin : centerX;
 
   // Barra superior corporativa
-  doc.setFillColor(isProforma ? 67 : 15, isProforma ? 56 : 23, isProforma ? 202 : 42);
-  doc.rect(0, 0, width, 2.5, 'F');
+  doc.setFillColor(ar, ag, ab);
+  doc.rect(0, 0, width, fmt.templateStyle === 'minimalista' ? 1.2 : 2.8, 'F');
+
+  // Logos si existen en data URL
+  const tryDrawLogo = (dataUrl: string, targetH: number) => {
+    try {
+      const props = doc.getImageProperties(dataUrl);
+      const imgFormat = dataUrl.includes('image/jpeg') || dataUrl.includes('image/jpg') ? 'JPEG' : 'PNG';
+      const aspect = props.width && props.height ? props.width / props.height : 2;
+      const drawW = Math.min(54, Math.max(8, targetH * aspect));
+      const drawH = drawW / aspect;
+      const drawX = alignMode === 'left' ? margin : centerX - drawW / 2;
+      doc.addImage(dataUrl, imgFormat, drawX, y, drawW, drawH);
+      y += drawH + 2.5;
+    } catch {
+      // Skip unreadable logo safely
+    }
+  };
+
+  if (hasLogo) tryDrawLogo(company.logoUrl, pdfLogoH);
+  if (hasSecondaryLogo) tryDrawLogo(company.logoSecundarioUrl, Math.max(5, Number((pdfLogoH * 0.78).toFixed(1))));
 
   // Encabezado empresa
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(ar, ag, ab);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   const companyLines = doc.splitTextToSize(company.nombreComercial.toUpperCase(), width - margin * 2);
-  doc.text(companyLines, centerX, y, { align: 'center' });
+  doc.text(companyLines, hdrX, y, { align: alignMode });
   y += companyLines.length * 4.2;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text(`RUC: ${company.ruc}`, centerX, y, { align: 'center' });
-  y += 3.5;
-
-  const dirLines = doc.splitTextToSize(company.direccion, width - margin * 2);
-  doc.text(dirLines, centerX, y, { align: 'center' });
-  y += dirLines.length * 3.3;
-
-  doc.text(`Tel: ${company.telefono}`, centerX, y, { align: 'center' });
-  y += 3.5;
-
-  if (company.regimen) {
-    doc.text(company.regimen, centerX, y, { align: 'center' });
+  if (fmt.mostrarMarcaSecundaria && company.marcaSecundaria) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(company.marcaSecundaria, hdrX, y, { align: alignMode });
     y += 3.5;
+  }
+
+  if (company.eslogan) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    const sloganLines = doc.splitTextToSize(company.eslogan, width - margin * 2);
+    doc.text(sloganLines, hdrX, y, { align: alignMode });
+    y += sloganLines.length * 3.1;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.3);
+  doc.setTextColor(71, 85, 105);
+
+  if (fmt.mostrarRazonSocial && company.razonSocial && company.razonSocial !== company.nombreComercial) {
+    doc.text(company.razonSocial, hdrX, y, { align: alignMode });
+    y += 3.3;
+  }
+  if (fmt.mostrarRuc && company.ruc) {
+    doc.text(`RUC: ${company.ruc}`, hdrX, y, { align: alignMode });
+    y += 3.4;
+  }
+  if (company.sucursal) {
+    doc.text(`Sucursal: ${company.sucursal}`, hdrX, y, { align: alignMode });
+    y += 3.4;
+  }
+
+  if (fmt.mostrarDireccion && company.direccion) {
+    const dirLines = doc.splitTextToSize(company.direccion, width - margin * 2);
+    doc.text(dirLines, hdrX, y, { align: alignMode });
+    y += dirLines.length * 3.2;
+  }
+
+  const contactLine = [
+    company.telefono ? `Tel: ${company.telefono}` : '',
+    company.whatsapp ? `WA: ${company.whatsapp}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (contactLine) {
+    doc.text(contactLine, hdrX, y, { align: alignMode });
+    y += 3.4;
+  }
+
+  const digitalLine = [
+    fmt.mostrarEmail && company.email ? company.email : '',
+    fmt.mostrarSitioWeb && company.sitioWeb ? company.sitioWeb : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (digitalLine) {
+    const digitalLines = doc.splitTextToSize(digitalLine, width - margin * 2);
+    doc.text(digitalLines, hdrX, y, { align: alignMode });
+    y += digitalLines.length * 3.1;
+  }
+
+  if (fmt.mostrarRedesSociales && company.redesSociales) {
+    const socialLines = doc.splitTextToSize(company.redesSociales, width - margin * 2);
+    doc.text(socialLines, hdrX, y, { align: alignMode });
+    y += socialLines.length * 3.1;
+  }
+
+  if (fmt.mostrarRegimen && company.regimen) {
+    const regLines = doc.splitTextToSize(company.regimen, width - margin * 2);
+    doc.text(regLines, hdrX, y, { align: alignMode });
+    y += regLines.length * 3.1;
   }
 
   if (isCopy) {
@@ -422,10 +639,11 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
   y += 4.5;
 
   // Folio y metadata documento
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(ar, ag, ab);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.text(isProforma ? 'PROFORMA / COTIZACIÓN' : 'COMPROBANTE DE VENTA', margin, y);
+  doc.text(isProforma ? fmt.tituloProforma : fmt.tituloFactura, margin, y);
+  doc.setTextColor(15, 23, 42);
   doc.setFont('courier', 'bold');
   doc.text(invoice.number, rightX, y, { align: 'right' });
   y += 4.5;
@@ -459,9 +677,9 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
   if (ticketPhone) drawRow('Tel. Envío:', ticketPhone);
   if (ticketAddress) drawRow('Dirección:', ticketAddress);
 
-  // Tabla de productos (estructura 2 líneas: Nombre arriba; Cant, Und, P. Unit y Subtotal abajo sin solaparse)
+  // Tabla de productos
   y += 1.5;
-  doc.setDrawColor(15, 23, 42);
+  doc.setDrawColor(ar, ag, ab);
   doc.setLineWidth(0.35);
   doc.line(margin, y, rightX, y);
   y += 3.5;
@@ -483,7 +701,6 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
     const unitLabel = (item.unit || 'UND').toUpperCase();
     const isExemptOrZero = item.taxType === 'sin_iva' || item.taxType === 'exento' || Number(item.taxRate ?? 0) === 0;
 
-    // Línea 1: Nombre completo del producto + Cód discreto (sin leyenda de exento)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.8);
     doc.setTextColor(15, 23, 42);
@@ -506,7 +723,6 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
 
     y += Math.max(3.6, nameLines.length * 3.3);
 
-    // Línea 2: Cantidad | Unidad | Precio Unitario | Subtotal (sin colisiones)
     doc.setFont('courier', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
@@ -552,14 +768,14 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
   drawRow('IVA:', formatTicketMoney(invoice.taxTotal));
 
   y += 0.5;
-  doc.setDrawColor(15, 23, 42);
+  doc.setDrawColor(ar, ag, ab);
   doc.setLineWidth(0.45);
   doc.line(margin, y, rightX, y);
   y += 4.5;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(ar, ag, ab);
   doc.text('TOTAL:', margin, y);
   doc.setFont('courier', 'bold');
   doc.text(formatTicketMoney(invoice.total), rightX, y, { align: 'right' });
@@ -579,7 +795,7 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
     drawRow('Neto Cobrado:', formatTicketMoney(netoCobrar), true);
   }
 
-  // Pago (solo si aplica cobro efectivo / contado o abono recibido)
+  // Pago
   const showPdfPaymentDetails =
     !isProforma &&
     (invoice.paymentTerm !== 'Crédito' || Number(invoice.amountPaid || 0) > 0);
@@ -603,8 +819,50 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
     }
   }
 
+  // SIRO CLUB Block
+  if (hasClubBlock) {
+    y += 2;
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineDashPattern([1, 1], 0);
+    doc.rect(margin, y, width - margin * 2, invoice.siroClubIssuedCode && invoice.siroClubCode ? 20 : 13);
+    doc.setLineDashPattern([], 0);
+    y += 4;
+    if (invoice.siroClubIssuedCode) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text('CÓDIGO SIRO CLUB DE TU COMPRA', centerX, y, { align: 'center' });
+      y += 4;
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(ar, ag, ab);
+      doc.text(invoice.siroClubIssuedCode, centerX, y, { align: 'center' });
+      y += 3.5;
+      if (invoice.siroClubIssuedExpiresAt) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Válido hasta ${formatShortDate(invoice.siroClubIssuedExpiresAt)}`, centerX, y, { align: 'center' });
+        y += 3;
+      }
+    }
+    if (invoice.siroClubCode) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `Canjeado: ${invoice.siroClubCode}${invoice.siroClubPrizeName ? ` · ${invoice.siroClubPrizeName}` : ''}`,
+        centerX,
+        y,
+        { align: 'center' }
+      );
+      y += 3.5;
+    }
+    y += 2;
+  }
+
   // Pie de página
-  y += 3;
+  y += 2.5;
   doc.setDrawColor(226, 232, 240);
   doc.line(margin, y, rightX, y);
   y += 4.5;
@@ -612,15 +870,25 @@ export function downloadTicketPdf(invoice: Invoice, company: CompanyTicketInfo, 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
-  doc.text('¡Gracias por su preferencia!', centerX, y, { align: 'center' });
+  doc.text(fmt.mensajeGracias || '¡Gracias por su preferencia!', centerX, y, { align: 'center' });
   y += 3.5;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.5);
+  doc.setFontSize(6.3);
   doc.setTextColor(100, 116, 139);
+  if (fmt.mostrarLeyendaLegal && company.leyendaLegal) {
+    const legLines = doc.splitTextToSize(company.leyendaLegal, width - margin * 2);
+    doc.text(legLines, centerX, y, { align: 'center' });
+    y += legLines.length * 2.9;
+  }
   if (company.autorizacionDgi) {
     doc.text(`Aut. DGI: ${company.autorizacionDgi}`, centerX, y, { align: 'center' });
     y += 3;
+  }
+  if (fmt.piePersonalizado) {
+    const footLines = doc.splitTextToSize(fmt.piePersonalizado, width - margin * 2);
+    doc.text(footLines, centerX, y, { align: 'center' });
+    y += footLines.length * 2.9;
   }
   if (ticketNote) {
     const noteLines = doc.splitTextToSize(`Nota: ${ticketNote}`, width - margin * 2);

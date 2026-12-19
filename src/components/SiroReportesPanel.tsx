@@ -398,10 +398,11 @@ export default function SiroReportesPanel({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
             {[
               { label: 'Total Códigos', val: summary.clubStats.totalGenerated },
               { label: 'Disponibles', val: summary.clubStats.available },
+              { label: 'Habilitados', val: summary.clubStats.enabled ?? 0 },
               { label: 'Reclamados', val: summary.clubStats.claimed },
               { label: 'Canjeados', val: summary.clubStats.redeemed },
               { label: 'Vencidos', val: summary.clubStats.expired },

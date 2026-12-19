@@ -51,7 +51,9 @@ const SALE_ALLOWED_KEYS = [
   'sellerName', 'notes', 'status', 'isExempt', 'deliveryPhone', 'deliveryAddress', 'deliveryNotes',
   'payments', 'applyRetencion1', 'applyRetencion2', 'retencionComprobante',
   'bankAccountCodigo', 'bankAccountName', 'creditDays', 'bodegaId', 'bodegaNombre',
-  'metodoCosteo', 'autorizacionStockNegativo'
+  'metodoCosteo', 'autorizacionStockNegativo',
+  'siroClubCode', 'siroClubDiscountAmount', 'siroClubPrizeName',
+  'siroClubIssuedCode', 'siroClubIssuedExpiresAt', 'siroClubIssuedChannel'
 ] as const;
 
 export function sanitizeAndRecalculateSale(raw: any, actorEmail: string, forcedId?: string): Record<string, any> {

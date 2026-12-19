@@ -28,7 +28,8 @@ import {
   Hash,
   PackageSearch,
   Info,
-  AlertTriangle
+  AlertTriangle,
+  FileEdit
 } from 'lucide-react';
 import { Invoice, Product, CreditDebitNote } from '../types';
 import { hoyLocal } from '../utils/dateUtils';
@@ -76,6 +77,7 @@ interface InvoicesHistoryViewProps {
   onUpdateInvoice?: (invoice: Invoice) => Promise<void> | void;
   onUpdateProductStock: (productId: string, newStock: number) => void;
   onExtractInvoiceData?: (restoreData: any) => void;
+  onEditInvoice?: (invoice: Invoice) => void;
 }
 
 export default function InvoicesHistoryView({
@@ -85,7 +87,8 @@ export default function InvoicesHistoryView({
   onRefundInvoice,
   onUpdateInvoice,
   onUpdateProductStock,
-  onExtractInvoiceData
+  onExtractInvoiceData,
+  onEditInvoice
 }: InvoicesHistoryViewProps) {
   const { can, canAny } = useUserPermissions();
   const canAnular = can('ventas.anular');
@@ -426,7 +429,7 @@ export default function InvoicesHistoryView({
     estadoDocumento: 150,
     vendedor: 130,
     montoDolar: 110,
-    acciones: 110
+    acciones: 185
   });
 
   const handleMouseDown = (colKey: string, e: React.MouseEvent) => {
@@ -680,12 +683,15 @@ export default function InvoicesHistoryView({
         const totalMatch = String(Number(inv.total) || 0).includes(query);
         const notesMatch = String(inv.notes || '').toLowerCase().includes(query);
         const paymentMethodMatch = String(inv.paymentMethod || '').toLowerCase().includes(query);
+        const clubCodeMatch =
+          String(inv.siroClubIssuedCode || '').toLowerCase().includes(query) ||
+          String(inv.siroClubCode || '').toLowerCase().includes(query);
         const itemsMatch = (Array.isArray(inv.items) ? inv.items : []).some(item => 
           String(item?.name || '').toLowerCase().includes(query) || 
           String(item?.code || '').toLowerCase().includes(query)
         );
 
-        if (!numMatch && !clientNameMatch && !clientRucMatch && !clientCodeMatch && !sellerMatch && !totalMatch && !notesMatch && !paymentMethodMatch && !itemsMatch) {
+        if (!numMatch && !clientNameMatch && !clientRucMatch && !clientCodeMatch && !sellerMatch && !totalMatch && !notesMatch && !paymentMethodMatch && !clubCodeMatch && !itemsMatch) {
           return false;
         }
       }
@@ -1720,6 +1726,9 @@ export default function InvoicesHistoryView({
                 } else if (inv.paymentTerm === 'Crédito' || inv.paymentStatus === 'pendiente') {
                   descStr = `[VENTA A CRÉDITO] ${descStr}`;
                 }
+                if (inv.siroClubIssuedCode) {
+                  descStr = `${descStr} · [SIRO CLUB: ${inv.siroClubIssuedCode}]`;
+                }
 
                 // Client Details
                 const clientCode = inv.client?.id ? inv.client.id.toUpperCase() : 'CLI-VAR';
@@ -1867,7 +1876,20 @@ export default function InvoicesHistoryView({
                     {/* 16. Acciones */}
                     <td className="py-2 px-3 text-center truncate" style={{ width: `${widths.acciones}px` }}>
                       <div className="flex items-center justify-center gap-1.5">
+                        {onEditInvoice && isCompletada && (
+                          <button
+                            type="button"
+                            onClick={() => onEditInvoice(inv)}
+                            title="Abrir en Editor de Factura"
+                            className="p-1 bg-slate-900 text-white hover:bg-slate-700 rounded-lg transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                          >
+                            <FileEdit size={11} />
+                            <span>Editar</span>
+                          </button>
+                        )}
+
                         <button
+                          type="button"
                           onClick={() => setPrintingInvoice(inv)}
                           title="Reimprimir Comprobante térmico"
                           className="p-1 bg-blue-50 text-blue-600 hover:bg-blue-100 rounded-lg transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
@@ -1878,6 +1900,7 @@ export default function InvoicesHistoryView({
 
                         {canDevolver && isCompletada && (
                           <button
+                            type="button"
                             onClick={() => openSiroReturnModal(inv)}
                             title="Registrar devolución (vendible o dañado)"
                             className="p-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded-lg transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
@@ -1889,6 +1912,7 @@ export default function InvoicesHistoryView({
 
                         {canAnular && (
                           <button
+                            type="button"
                             onClick={() => handleCancelInvoice(inv)}
                             disabled={!isCompletada}
                             title="Anular venta y devolver stock"
@@ -2014,6 +2038,15 @@ export default function InvoicesHistoryView({
           invoice={printingInvoice}
           isCopy
           onClose={() => setPrintingInvoice(null)}
+          onEdit={
+            onEditInvoice && printingInvoice.status === 'completada'
+              ? () => {
+                  const target = printingInvoice;
+                  setPrintingInvoice(null);
+                  onEditInvoice(target);
+                }
+              : undefined
+          }
           continueLabel="Continuar"
         />
       )}
@@ -2042,8 +2075,29 @@ export default function InvoicesHistoryView({
 
           {/* Menu Items */}
           <div className="py-1">
-              {/* OPCIONES DE FACTURA: Anular, Extraer datos, Validar, Dar pago */}
+              {/* OPCIONES DE FACTURA: Editar, Anular, Extraer datos, Validar, Dar pago */}
               <div className="space-y-0.5">
+                {/* 0. Editar Factura */}
+                {onEditInvoice && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = contextMenu.invoice;
+                      setContextMenu(null);
+                      onEditInvoice(target);
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-slate-100 text-slate-900 flex items-center gap-2.5 transition cursor-pointer font-bold group"
+                  >
+                    <div className="p-1.5 bg-slate-900 text-white rounded-lg transition shrink-0">
+                      <FileEdit size={15} />
+                    </div>
+                    <div>
+                      <span className="block font-bold text-xs">Editar factura</span>
+                      <span className="block text-[9.5px] text-slate-400 font-normal">Modificar líneas, precios, cliente o pago</span>
+                    </div>
+                  </button>
+                )}
+
                 {/* 1. Anular */}
                 {canAnular && (
                   <button

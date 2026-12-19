@@ -1591,49 +1591,247 @@ export default function App() {
     }
   };
 
-  const handleUpdateInvoice = async (updatedInvoice: Invoice) => {
+  const handleUpdateInvoice = async (updatedInvoice: Invoice, options?: { isEditorSave?: boolean }) => {
     const previousInvoice = invoices.find(inv => inv.id === updatedInvoice.id);
     const prevIds = new Set((previousInvoice?.payments || []).map(p => p.id));
     const newPayments = (updatedInvoice.payments || []).filter(p => !prevIds.has(p.id));
     const postedEntries: Array<string | number> = [];
 
+    if (!options?.isEditorSave) {
+      try {
+        for (const p of newPayments) {
+          if (p.id.startsWith('pay-nc-') || p.id.startsWith('pay-nd-')) {
+            continue;
+          }
+          let entry = null;
+          if (p.type === 'nota_credito' || p.type === 'nota_debito') {
+            entry = accountingEngine.autoAccountCreditDebitNote({
+              id: p.id,
+              number: p.reference || p.id,
+              type: p.type === 'nota_credito' ? 'credito' : 'debito',
+              date: p.date || hoyLocal(),
+              invoiceId: updatedInvoice.id,
+              invoiceNumber: updatedInvoice.number,
+              client: updatedInvoice.client,
+              reason: p.notes || p.paymentMethod || 'Ajuste en cuenta por cobrar',
+              subtotal: p.amount,
+              taxTotal: 0,
+              total: p.amount,
+              status: 'activa',
+              restockInventory: false
+            } as any);
+          } else {
+            entry = accountingEngine.autoAccountReceivablePayment(updatedInvoice, p);
+          }
+          if (entry?.id) {
+            postedEntries.push(entry.id);
+          }
+        }
+
+        updateInvoicesState(prev => prev.map(inv => inv.id === updatedInvoice.id ? updatedInvoice : inv));
+      } catch (err: any) {
+        for (const entryId of postedEntries.reverse()) {
+          rollbackLocalAsiento(entryId, `Rollback automático cobro/ajuste factura ${updatedInvoice.number}`);
+        }
+        console.error('Error al contabilizar movimiento de factura:', err);
+        const blockingMsg = `No se puede registrar el movimiento en factura ${updatedInvoice.number}: ${err?.message || 'Error contable'}`;
+        setAccountingBanner({
+          message: blockingMsg,
+          type: 'error'
+        });
+        throw new Error(blockingMsg);
+      }
+      return;
+    }
+
+    // Edición completa desde Editor de Factura
+    if (!hasUserFunctionPermission(authUser, 'ventas.crear')) {
+      denyPermission('editar facturas de venta');
+      throw new Error('No tiene permiso para editar facturas de venta.');
+    }
+
+    if (previousInvoice?.status === 'anulada' || previousInvoice?.status === 'reembolsada') {
+      const msg = `No se puede modificar la factura ${previousInvoice.number} porque se encuentra ${previousInvoice.status}.`;
+      setAccountingBanner({ message: msg, type: 'error' });
+      throw new Error(msg);
+    }
+
+    if (updatedInvoice.documentType === 'proforma') {
+      updateInvoicesState(prev => prev.map(inv => inv.id === updatedInvoice.id ? updatedInvoice : inv));
+      return;
+    }
+
+    const prevDate = previousInvoice?.date
+      ? (previousInvoice.date.includes('T') ? previousInvoice.date.split('T')[0] : previousInvoice.date)
+      : hoyLocal();
+    const invoiceDate = updatedInvoice.date
+      ? (updatedInvoice.date.includes('T') ? updatedInvoice.date.split('T')[0] : updatedInvoice.date)
+      : hoyLocal();
+
+    if (!accountingEngine.isPeriodoAbierto(prevDate)) {
+      const msg = `No se puede editar la factura ${updatedInvoice.number}: El período contable original ${prevDate.slice(0, 7)} se encuentra cerrado.`;
+      setAccountingBanner({ message: msg, type: 'error' });
+      throw new Error(msg);
+    }
+    if (!accountingEngine.isPeriodoAbierto(invoiceDate)) {
+      const msg = `No se puede guardar la factura ${updatedInvoice.number}: El período contable ${invoiceDate.slice(0, 7)} se encuentra cerrado.`;
+      setAccountingBanner({ message: msg, type: 'error' });
+      throw new Error(msg);
+    }
+
+    if (!Array.isArray(updatedInvoice.items) || updatedInvoice.items.length === 0) {
+      const msg = `No se puede guardar la factura ${updatedInvoice.number}: Debe incluir al menos un producto o servicio.`;
+      setAccountingBanner({ message: msg, type: 'error' });
+      throw new Error(msg);
+    }
+
+    // Calcular variación de cantidades por producto para validar y ajustar inventario
+    const oldQtyByKey = new Map<string, number>();
+    for (const item of previousInvoice?.items || []) {
+      const key = String(item.productId || item.code || '').trim();
+      if (!key) continue;
+      oldQtyByKey.set(key, (oldQtyByKey.get(key) || 0) + Number(item.quantity || 0));
+    }
+
+    const newQtyByKey = new Map<string, { qty: number; name: string }>();
+    for (const item of updatedInvoice.items || []) {
+      const qty = Number(item.quantity || 0);
+      if (qty <= 0) {
+        const msg = `No se puede guardar la factura ${updatedInvoice.number}: La cantidad para "${item.name || item.code || 'producto'}" debe ser mayor a cero.`;
+        setAccountingBanner({ message: msg, type: 'error' });
+        throw new Error(msg);
+      }
+      const key = String(item.productId || item.code || '').trim();
+      if (!key) continue;
+      const prev = newQtyByKey.get(key) || { qty: 0, name: item.name || key };
+      newQtyByKey.set(key, { qty: prev.qty + qty, name: item.name || prev.name });
+    }
+
+    const stockAdjustments = new Map<string, number>(); // productId -> stock delta (positivo = devuelve, negativo = descuenta)
+    const allProductKeys = new Set<string>([...oldQtyByKey.keys(), ...newQtyByKey.keys()]);
+    for (const key of allProductKeys) {
+      const liveProd = products.find(p => String(p.id) === key || String(p.code) === key);
+      if (!liveProd) continue;
+      const isService =
+        String(liveProd.category || '').toLowerCase().includes('servicio') ||
+        String(liveProd.name || '').toLowerCase().startsWith('servicio');
+      if (isService) continue;
+
+      const oldQty = oldQtyByKey.get(key) || 0;
+      const newQty = newQtyByKey.get(key)?.qty || 0;
+      const deltaSold = newQty - oldQty;
+      if (deltaSold > 0) {
+        const disponible = Number(liveProd.stock || 0);
+        const saldoResultante = disponible - deltaSold;
+        if (saldoResultante < 0) {
+          const msg = `No se puede actualizar la factura ${updatedInvoice.number}: Inventario insuficiente para "${liveProd.name}" (código ${liveProd.code}). Stock disponible: ${disponible}, adicional requerido: ${deltaSold}.`;
+          setAccountingBanner({ message: msg, type: 'error' });
+          throw new Error(msg);
+        }
+      }
+      if (deltaSold !== 0) {
+        stockAdjustments.set(liveProd.id, (stockAdjustments.get(liveProd.id) || 0) - deltaSold);
+      }
+    }
+
+    let invoiceToSave: Invoice = {
+      ...updatedInvoice,
+      accountingError: undefined
+    };
+
     try {
-      for (const p of newPayments) {
-        if (p.id.startsWith('pay-nc-') || p.id.startsWith('pay-nd-')) {
-          continue;
-        }
-        let entry = null;
-        if (p.type === 'nota_credito' || p.type === 'nota_debito') {
-          entry = accountingEngine.autoAccountCreditDebitNote({
-            id: p.id,
-            number: p.reference || p.id,
-            type: p.type === 'nota_credito' ? 'credito' : 'debito',
-            date: p.date || hoyLocal(),
-            invoiceId: updatedInvoice.id,
-            invoiceNumber: updatedInvoice.number,
-            client: updatedInvoice.client,
-            reason: p.notes || p.paymentMethod || 'Ajuste en cuenta por cobrar',
-            subtotal: p.amount,
-            taxTotal: 0,
-            total: p.amount,
-            status: 'activa',
-            restockInventory: false
-          } as any);
-        } else {
-          entry = accountingEngine.autoAccountReceivablePayment(updatedInvoice, p);
-        }
-        if (entry?.id) {
-          postedEntries.push(entry.id);
-        }
+      const entry = accountingEngine.autoAccountInvoice(invoiceToSave);
+      if (!entry && Number(invoiceToSave.total || 0) > 0) {
+        throw new Error('No se pudo actualizar el asiento contable de la factura.');
       }
 
-      updateInvoicesState(prev => prev.map(inv => inv.id === updatedInvoice.id ? updatedInvoice : inv));
-    } catch (err: any) {
-      for (const entryId of postedEntries.reverse()) {
-        rollbackLocalAsiento(entryId, `Rollback automático cobro/ajuste factura ${updatedInvoice.number}`);
+      if (entry) {
+        if (hasActiveSession()) {
+          const idempKey = `idemp_ventas_edit_${invoiceToSave.id}_${Date.now()}`;
+          const saleConcepto = `Actualización Factura ${invoiceToSave.number} — ${invoiceToSave.client?.name || 'Cliente General'}`;
+          const canonicalMov = accountingEngine
+            .getMovimientos({ incluirAnulados: true })
+            .find((m) => m.id === entry.id);
+          const res = await fetch('/api/contabilidad/asientos', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: authHeaders({
+              'Content-Type': 'application/json',
+              'Idempotency-Key': idempKey
+            }),
+            body: JSON.stringify({
+              id: entry.id,
+              numeroAsiento: entry.numeroAsiento,
+              modulo: 'VENTAS',
+              fecha: invoiceToSave.date,
+              concepto: saleConcepto,
+              glosa: saleConcepto,
+              referenciaId: invoiceToSave.id,
+              monto: Number(canonicalMov?.monto ?? invoiceToSave.total ?? 0),
+              moneda: 'NIO',
+              movimiento: canonicalMov || undefined,
+              documentoOrigen: { tipo: 'VENTA', doc: invoiceToSave }
+            })
+          });
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || `HTTP ${res.status}: Error al actualizar la factura en el servidor`);
+          }
+
+          const confirmed = await res.json();
+          invoiceToSave = {
+            ...invoiceToSave,
+            accountingStatus: 'CONTABILIZADO',
+            asientoId: confirmed.skipLedger ? entry.id : confirmed.id,
+            numeroAsiento: confirmed.skipLedger ? entry.numeroAsiento : confirmed.numeroAsiento,
+            accountingError: undefined
+          };
+        } else {
+          invoiceToSave = {
+            ...invoiceToSave,
+            accountingStatus: 'CONTABILIZADO',
+            asientoId: entry.id,
+            numeroAsiento: entry.numeroAsiento,
+            accountingError: undefined
+          };
+        }
+      } else {
+        invoiceToSave = {
+          ...invoiceToSave,
+          accountingStatus: 'CONTABILIZADO',
+          accountingError: undefined
+        };
       }
-      console.error('Error al contabilizar movimiento de factura:', err);
-      const blockingMsg = `No se puede registrar el movimiento en factura ${updatedInvoice.number}: ${err?.message || 'Error contable'}`;
+
+      if (stockAdjustments.size > 0) {
+        updateProductsState(prev =>
+          prev.map(p => {
+            const delta = stockAdjustments.get(p.id);
+            if (!delta) return p;
+            const nextStock = Math.max(0, Number(p.stock || 0) + delta);
+            let nextStockPorBodega = p.stockPorBodega;
+            if (p.stockPorBodega && Object.keys(p.stockPorBodega).length > 0) {
+              nextStockPorBodega = { ...p.stockPorBodega };
+              const bodKey =
+                (p.bodega && nextStockPorBodega[p.bodega] !== undefined ? p.bodega : undefined) ||
+                Object.keys(nextStockPorBodega)[0];
+              if (bodKey) {
+                nextStockPorBodega[bodKey] = Math.max(0, Number(nextStockPorBodega[bodKey] || 0) + delta);
+              }
+            }
+            return { ...p, stock: nextStock, stockPorBodega: nextStockPorBodega };
+          })
+        );
+      }
+
+      updateInvoicesState(prev => prev.map(inv => inv.id === invoiceToSave.id ? invoiceToSave : inv));
+    } catch (err: any) {
+      console.error('Error al actualizar factura:', err);
+      const reason = err?.message || 'Error contable al actualizar la factura';
+      const blockingMsg = reason.startsWith('No se puede')
+        ? reason
+        : `No se puede actualizar la factura ${updatedInvoice.number}: ${reason}`;
       setAccountingBanner({
         message: blockingMsg,
         type: 'error'

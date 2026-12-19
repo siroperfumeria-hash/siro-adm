@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { ShoppingBag, History, FileText, FileSpreadsheet } from 'lucide-react';
+import { ShoppingBag, History, FileText, FileSpreadsheet, FileEdit, Palette } from 'lucide-react';
 import { Product, Client, Invoice, CreditDebitNote } from '../types';
 import POSSalesView from './POSSalesView';
 import InvoicesHistoryView from './InvoicesHistoryView';
+import InvoiceEditorView from './InvoiceEditorView';
+import InvoiceFormatEditorView from './InvoiceFormatEditorView';
 import CreditDebitNotesView from './CreditDebitNotesView';
 import ProformasHistoryView from './ProformasHistoryView';
 import PinLockScreen from './PinLockScreen';
@@ -16,7 +18,7 @@ interface VentasViewProps {
   categories: string[];
   onAddInvoice: (invoice: Invoice) => Promise<void> | void;
   onRefundInvoice: (invoiceId: string) => Promise<void> | void;
-  onUpdateInvoice?: (invoice: Invoice) => Promise<void> | void;
+  onUpdateInvoice?: (invoice: Invoice, options?: { isEditorSave?: boolean }) => Promise<void> | void;
   onAddClient: (client: Client) => void;
   onUpdateProductStock: (productId: string, newStock: number) => void;
   temporarySales: any[];
@@ -27,7 +29,7 @@ interface VentasViewProps {
   creditDebitNotes?: CreditDebitNote[];
   onAddCreditDebitNote?: (note: CreditDebitNote) => Promise<void> | void;
   onUpdateCreditDebitNote?: (note: CreditDebitNote) => void;
-  initialSubTab?: 'pos' | 'historial' | 'proformas' | 'notas';
+  initialSubTab?: 'pos' | 'historial' | 'editor' | 'formato' | 'proformas' | 'notas';
 }
 
 export default function VentasView({
@@ -52,9 +54,11 @@ export default function VentasView({
 }: VentasViewProps) {
   const { can } = useUserPermissions();
   const canNotas = can('ventas.notas');
-  const [activeSubTab, setActiveSubTab] = useState<'pos' | 'historial' | 'proformas' | 'notas'>(() =>
+  const canEditarFactura = can('ventas.crear');
+  const [activeSubTab, setActiveSubTab] = useState<'pos' | 'historial' | 'editor' | 'formato' | 'proformas' | 'notas'>(() =>
     initialSubTab === 'notas' && !can('ventas.notas') ? 'pos' : initialSubTab
   );
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (activeSubTab === 'notas' && !canNotas) {
@@ -117,7 +121,39 @@ export default function VentasView({
             <span>Historial de Ventas</span>
           </button>
 
-          {/* TAB 3: HISTORIAL EXCLUSIVO DE PROFORMAS */}
+          {/* TAB 3: EDITOR DE FACTURA */}
+          {canEditarFactura && (
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('editor')}
+              className={`py-1.5 sm:py-2 px-3 sm:px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 sm:gap-2 border transition cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'editor'
+                  ? 'bg-white border-slate-300 text-slate-900 font-bold shadow-2xs'
+                  : 'bg-slate-100/70 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-800'
+              }`}
+            >
+              <FileEdit size={14} className={activeSubTab === 'editor' ? 'text-slate-900' : 'text-slate-400'} />
+              <span>Editor de Factura</span>
+            </button>
+          )}
+
+          {/* TAB 3B: FORMATO DE FACTURA (LOGOS, MARCAS Y NOMBRES) */}
+          {canEditarFactura && (
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('formato')}
+              className={`py-1.5 sm:py-2 px-3 sm:px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 sm:gap-2 border transition cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'formato'
+                  ? 'bg-white border-slate-300 text-slate-900 font-bold shadow-2xs'
+                  : 'bg-slate-100/70 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-800'
+              }`}
+            >
+              <Palette size={14} className={activeSubTab === 'formato' ? 'text-slate-900' : 'text-slate-400'} />
+              <span>Formato de Factura</span>
+            </button>
+          )}
+
+          {/* TAB 4: HISTORIAL EXCLUSIVO DE PROFORMAS */}
           <button
             type="button"
             onClick={() => setActiveSubTab('proformas')}
@@ -131,7 +167,7 @@ export default function VentasView({
             <span>Proformas</span>
           </button>
 
-          {/* TAB 4: NOTAS DE CRÉDITO Y DÉBITO */}
+          {/* TAB 5: NOTAS DE CRÉDITO Y DÉBITO */}
           {canNotas && (
             <button
               type="button"
@@ -159,6 +195,7 @@ export default function VentasView({
             categories={categories}
             invoicesCount={invoices.length}
             onAddInvoice={onAddInvoice}
+            onUpdateInvoice={onUpdateInvoice}
             onAddClient={onAddClient}
             onUpdateProductStock={onUpdateProductStock}
             temporarySales={temporarySales}
@@ -179,12 +216,45 @@ export default function VentasView({
             onRefundInvoice={onRefundInvoice}
             onUpdateInvoice={onUpdateInvoice}
             onUpdateProductStock={onUpdateProductStock}
+            onEditInvoice={
+              canEditarFactura
+                ? (inv) => {
+                    setEditingInvoiceId(inv.id);
+                    setActiveSubTab('editor');
+                  }
+                : undefined
+            }
             onExtractInvoiceData={(restoreData) => {
               if (onRestoreSaleToPOS) {
                 onRestoreSaleToPOS(restoreData);
               }
               setActiveSubTab('pos');
             }}
+          />
+        )}
+
+        {activeSubTab === 'editor' && canEditarFactura && (
+          <InvoiceEditorView
+            invoices={invoices}
+            products={products}
+            clients={clients}
+            selectedInvoiceId={editingInvoiceId}
+            onSelectInvoiceId={setEditingInvoiceId}
+            onSaveInvoice={async (updated) => {
+              if (onUpdateInvoice) {
+                await onUpdateInvoice(updated, { isEditorSave: true });
+              }
+            }}
+            onGoToPOS={() => setActiveSubTab('pos')}
+            onBackToHistory={() => setActiveSubTab('historial')}
+            onOpenFormatEditor={() => setActiveSubTab('formato')}
+          />
+        )}
+
+        {activeSubTab === 'formato' && canEditarFactura && (
+          <InvoiceFormatEditorView
+            invoices={invoices}
+            onBackToEditor={() => setActiveSubTab('editor')}
           />
         )}
 

@@ -70,6 +70,7 @@ interface POSSalesViewProps {
   categories: string[];
   invoicesCount: number;
   onAddInvoice: (invoice: Invoice) => Promise<void> | void;
+  onUpdateInvoice?: (invoice: Invoice, options?: { isEditorSave?: boolean }) => Promise<void> | void;
   onAddClient: (client: Client) => void;
   onUpdateProductStock: (productId: string, newStock: number) => void;
   temporarySales: any[];
@@ -87,6 +88,7 @@ export default function POSSalesView({
   categories,
   invoicesCount,
   onAddInvoice,
+  onUpdateInvoice,
   onAddClient,
   onUpdateProductStock,
   temporarySales,
@@ -536,6 +538,21 @@ export default function POSSalesView({
     prizeType?: string;
     discountPercent: number;
   } | null>(null);
+  const [issueSiroClubOnSale, setIssueSiroClubOnSale] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('erp_siro_club_auto_issue') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [siroClubIssueDays, setSiroClubIssueDays] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('erp_siro_club_issue_days'));
+      return Number.isFinite(saved) && saved >= 0 ? saved : 30;
+    } catch {
+      return 30;
+    }
+  });
 
   useEffect(() => {
     if (!canDescuentos && Number(globalDiscountInput || 0) > 0) {
@@ -658,7 +675,11 @@ export default function POSSalesView({
         setAppliedSiroClub({
           code: String(res.code.code || clean),
           status: String(res.code.status || 'DISPONIBLE'),
-          prizeName: res.code.prizeName || (res.code.status === 'DISPONIBLE' ? 'Pendiente de girar ruleta' : 'Beneficio SIRO CLUB'),
+          prizeName:
+            res.code.prizeName ||
+            (res.code.status === 'DISPONIBLE' || res.code.status === 'HABILITADO'
+              ? 'Pendiente de girar ruleta'
+              : 'Beneficio SIRO CLUB'),
           prizeType: res.code.prizeType,
           discountPercent: Number(res.code.discountPercent || 0),
         });
@@ -1485,7 +1506,7 @@ export default function POSSalesView({
 
     try {
       // Create Invoice object
-      const newInvoice: Invoice = {
+      let newInvoice: Invoice = {
         id: `inv-${Date.now()}`,
         number: nextInvoiceNumber,
         date: hoyLocal(),
@@ -1541,8 +1562,8 @@ export default function POSSalesView({
 
       // 0. Validar y canjear código SIRO CLUB atómicamente antes de contabilizar factura
       if (appliedSiroClub) {
-        if (appliedSiroClub.status === 'DISPONIBLE') {
-          throw new Error('El código SIRO CLUB está disponible pero aún no se ha girado la ruleta. Gíralo o quítalo antes de facturar.');
+        if (appliedSiroClub.status === 'DISPONIBLE' || appliedSiroClub.status === 'HABILITADO') {
+          throw new Error('El código SIRO CLUB está listo pero aún no se ha girado la ruleta. Gíralo o quítalo antes de facturar.');
         }
         const redeemRes = await siroApiFetch<{ code: any; discountAmount: number }>('/api/siro/club/redeem', {
           method: 'POST',
@@ -1561,6 +1582,42 @@ export default function POSSalesView({
 
       // 1. Validar y contabilizar factura ANTES de rebajar stock, registrar Kardex o limpiar carrito
       await onAddInvoice(newInvoice);
+
+      // 1B. Emitir código SIRO CLUB único para el cliente si está activado el apartado
+      if (
+        issueSiroClubOnSale &&
+        (can('ventas.crear') || can('siro_club.codigos') || can('siro_club.canjear'))
+      ) {
+        try {
+          const issueRes = await siroApiFetch<{
+            code: { code: string; expiresAt?: string; channel?: string };
+          }>('/api/siro/club/codes/issue-for-sale', {
+            method: 'POST',
+            body: JSON.stringify({
+              orderRef: nextInvoiceNumber,
+              clientName: activeClient?.name,
+              validityDays: siroClubIssueDays > 0 ? siroClubIssueDays : undefined,
+              channel: 'VENTA_POS',
+            }),
+          });
+          if (issueRes?.code?.code) {
+            newInvoice = {
+              ...newInvoice,
+              siroClubIssuedCode: issueRes.code.code,
+              siroClubIssuedExpiresAt: issueRes.code.expiresAt,
+              siroClubIssuedChannel: issueRes.code.channel || 'VENTA_POS',
+            };
+            await onUpdateInvoice?.(newInvoice);
+          }
+        } catch (clubErr: any) {
+          console.warn('[SIRO CLUB] No se pudo habilitar código existente para la venta:', clubErr?.message || clubErr);
+          showPosToast(
+            clubErr?.message ||
+              'Factura registrada, pero no hay códigos SIRO CLUB disponibles para asignar. Genera nuevos códigos en SIRO CLUB.',
+            'warning'
+          );
+        }
+      }
 
       // 2. Rebajar stock físico únicamente después de que la contabilización y guardado tuvieron éxito (agregando cantidades por producto contra el stock vivo)
       const soldByProduct = new Map<string, number>();
@@ -3413,7 +3470,7 @@ export default function POSSalesView({
                     >
                       {siroClubLoading ? 'Validando...' : 'Validar'}
                     </button>
-                    {appliedSiroClub?.status === 'DISPONIBLE' && (
+                    {(appliedSiroClub?.status === 'DISPONIBLE' || appliedSiroClub?.status === 'HABILITADO') && (
                       <button
                         type="button"
                         disabled={siroClubLoading}
@@ -3444,6 +3501,53 @@ export default function POSSalesView({
                       </span>
                     </div>
                   )}
+
+                  {/* Emisión automática de nuevo código SIRO CLUB para el cliente */}
+                  <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={issueSiroClubOnSale}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setIssueSiroClubOnSale(next);
+                            try {
+                              localStorage.setItem('erp_siro_club_auto_issue', next ? 'true' : 'false');
+                            } catch {}
+                          }}
+                          className="w-4 h-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer"
+                        />
+                        <span>Habilitar código SIRO CLUB existente al vender</span>
+                      </label>
+
+                      {issueSiroClubOnSale && (
+                        <select
+                          value={siroClubIssueDays}
+                          onChange={(e) => {
+                            const days = Number(e.target.value);
+                            setSiroClubIssueDays(days);
+                            try {
+                              localStorage.setItem('erp_siro_club_issue_days', String(days));
+                            } catch {}
+                          }}
+                          aria-label="Vigencia del código SIRO CLUB"
+                          className="px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-500 cursor-pointer"
+                        >
+                          <option value={15}>Vigencia: 15 días</option>
+                          <option value={30}>Vigencia: 30 días</option>
+                          <option value={60}>Vigencia: 60 días</option>
+                          <option value={90}>Vigencia: 90 días</option>
+                          <option value={0}>Sin vencimiento</option>
+                        </select>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-snug">
+                      {issueSiroClubOnSale
+                        ? 'Al confirmar la venta se toma un código disponible existente de SIRO CLUB, se marca como Habilitado y no se vuelve a repetir.'
+                        : 'Activa esta casilla para asignar un código disponible existente de SIRO CLUB en este comprobante.'}
+                    </p>
+                  </div>
                 </div>
               )}
 

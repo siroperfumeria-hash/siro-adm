@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo } from 'react';
-import { Printer, FileDown, Check, ArrowRight, X, Receipt } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Printer, FileDown, Check, ArrowRight, X, Receipt, FileEdit, Sparkles } from 'lucide-react';
 import { Invoice } from '../types';
 import {
   getCompanyTicketInfo,
@@ -10,10 +10,12 @@ import {
   downloadTicketPdf,
 } from '../utils/ticketPdf';
 import { isRegimenSimplificado, CUOTA_FIJA_LEYENDA_LEGAL } from '../utils/systemOptions';
+import { INVOICE_FORMAT_EVENT, clampLogoSizePx } from '../utils/invoiceFormatConfig';
 
 interface TicketComprobanteProps {
   invoice: Invoice;
   onClose: () => void;
+  onEdit?: () => void;
   isCopy?: boolean;
   continueLabel?: string;
 }
@@ -52,12 +54,27 @@ const DeterministicBarcode: React.FC<{ code: string }> = ({ code }) => {
 export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
   invoice,
   onClose,
+  onEdit,
   isCopy = false,
   continueLabel = 'Continuar',
 }) => {
-  const company = useMemo(() => getCompanyTicketInfo(), []);
+  const [formatRev, setFormatRev] = useState(0);
+  useEffect(() => {
+    const refresh = () => setFormatRev((r) => r + 1);
+    window.addEventListener(INVOICE_FORMAT_EVENT, refresh);
+    window.addEventListener('erp_settings_updated', refresh);
+    return () => {
+      window.removeEventListener(INVOICE_FORMAT_EVENT, refresh);
+      window.removeEventListener('erp_settings_updated', refresh);
+    };
+  }, []);
+  const company = useMemo(() => getCompanyTicketInfo(), [formatRev]);
+  const fmt = company.format;
   const esCuotaFija = useMemo(() => isRegimenSimplificado(), []);
   const isProforma = invoice.documentType === 'proforma';
+  const accentColor = isProforma ? '#4338ca' : fmt.accentColor || '#0f172a';
+  const logoPx = clampLogoSizePx(fmt.logoSizePx, fmt.logoSize);
+  const secLogoPx = Math.max(18, Math.round(logoPx * 0.78));
   const subtotalBruto = Number(invoice.subtotal || 0);
   const descuentoTotal = Number(invoice.discountTotal || 0);
   const hasRetenciones = Number(invoice.totalRetenciones || 0) > 0;
@@ -146,29 +163,86 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
             className="bg-white text-slate-900 w-full max-w-[380px] rounded-lg shadow-sm border border-slate-200/90 overflow-hidden"
           >
             {/* Acento superior limpio */}
-            <div className={`h-1.5 w-full ${isProforma ? 'bg-indigo-600' : 'bg-slate-900'}`} />
+            <div
+              className={`${fmt.templateStyle === 'minimalista' ? 'h-1' : 'h-1.5'} w-full`}
+              style={{ backgroundColor: accentColor }}
+            />
 
             <div className="px-6 py-5 space-y-4">
               {/* Encabezado de Empresa */}
-              <div className="text-center space-y-1">
-                {company.logoUrl && (
-                  <img
-                    src={company.logoUrl}
-                    alt={company.nombreComercial}
-                    referrerPolicy="no-referrer"
-                    className="h-10 max-w-[140px] object-contain mx-auto mb-2"
-                  />
+              <div className={fmt.headerAlign === 'left' ? 'text-left space-y-1' : 'text-center space-y-1'}>
+                {((fmt.mostrarLogoPrincipal && company.logoUrl) ||
+                  (fmt.mostrarLogoSecundario && company.logoSecundarioUrl)) && (
+                  <div
+                    className={`flex items-center gap-3 mb-2 ${
+                      fmt.headerAlign === 'left' ? 'justify-start' : 'justify-center'
+                    }`}
+                  >
+                    {fmt.mostrarLogoPrincipal && company.logoUrl && (
+                      <img
+                        src={company.logoUrl}
+                        alt={company.nombreComercial}
+                        referrerPolicy="no-referrer"
+                        style={{ height: `${logoPx}px`, maxWidth: '240px' }}
+                        className="w-auto object-contain"
+                      />
+                    )}
+                    {fmt.mostrarLogoSecundario && company.logoSecundarioUrl && (
+                      <img
+                        src={company.logoSecundarioUrl}
+                        alt={company.marcaSecundaria || 'Marca'}
+                        referrerPolicy="no-referrer"
+                        style={{ height: `${secLogoPx}px`, maxWidth: '180px' }}
+                        className="w-auto object-contain"
+                      />
+                    )}
+                  </div>
                 )}
-                <h3 className="font-extrabold text-[15px] tracking-tight text-slate-900 uppercase">
+                <h3
+                  className="font-extrabold text-[15px] tracking-tight uppercase"
+                  style={{ color: accentColor }}
+                >
                   {company.nombreComercial}
                 </h3>
+                {fmt.mostrarMarcaSecundaria && company.marcaSecundaria && (
+                  <p className="text-[11px] font-bold text-slate-700">{company.marcaSecundaria}</p>
+                )}
+                {company.eslogan && (
+                  <p className="text-[10.5px] italic text-slate-500">{company.eslogan}</p>
+                )}
                 <div className="text-[11px] text-slate-500 space-y-0.5 leading-snug">
-                  <p className="font-mono tabular-nums">RUC: {company.ruc}</p>
-                  <p>{company.direccion}</p>
-                  <p>
-                    Tel: {company.telefono}
-                    {company.regimen ? ` · ${company.regimen}` : ''}
-                  </p>
+                  {fmt.mostrarRazonSocial && company.razonSocial && company.razonSocial !== company.nombreComercial && (
+                    <p>{company.razonSocial}</p>
+                  )}
+                  {fmt.mostrarRuc && company.ruc && (
+                    <p className="font-mono tabular-nums">RUC: {company.ruc}</p>
+                  )}
+                  {company.sucursal && <p>Sucursal: {company.sucursal}</p>}
+                  {fmt.mostrarDireccion && company.direccion && <p>{company.direccion}</p>}
+                  {(company.telefono || company.whatsapp || (fmt.mostrarRegimen && company.regimen)) && (
+                    <p>
+                      {[
+                        company.telefono ? `Tel: ${company.telefono}` : '',
+                        company.whatsapp ? `WA: ${company.whatsapp}` : '',
+                        fmt.mostrarRegimen && company.regimen ? company.regimen : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {((fmt.mostrarEmail && company.email) || (fmt.mostrarSitioWeb && company.sitioWeb)) && (
+                    <p>
+                      {[
+                        fmt.mostrarEmail ? company.email : '',
+                        fmt.mostrarSitioWeb ? company.sitioWeb : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {fmt.mostrarRedesSociales && company.redesSociales && (
+                    <p>{company.redesSociales}</p>
+                  )}
                 </div>
                 {isCopy && (
                   <p className="text-[10px] font-bold tracking-widest uppercase text-slate-500 pt-1">
@@ -180,8 +254,11 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
               {/* Bloque Folio & Estado */}
               <div className="border-y border-dashed border-slate-300 py-3 space-y-2">
                 <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    {isProforma ? 'Proforma / Cotización' : 'Factura Comercial'}
+                  <span
+                    className="text-[11px] font-bold uppercase tracking-wider"
+                    style={{ color: accentColor }}
+                  >
+                    {isProforma ? fmt.tituloProforma : fmt.tituloFactura}
                   </span>
                   <span className="font-mono font-extrabold text-sm text-slate-900 tabular-nums whitespace-nowrap">
                     {invoice.number}
@@ -425,6 +502,43 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
                 </div>
               )}
 
+              {/* Código SIRO CLUB (Emitido o Canjeado) */}
+              {fmt.mostrarSiroClub && (invoice.siroClubIssuedCode || invoice.siroClubCode) && (
+                <div className="border border-dashed border-slate-300 rounded-lg bg-slate-50 px-3.5 py-2.5 text-center space-y-1.5">
+                  {invoice.siroClubIssuedCode && (
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        <Sparkles size={11} className="text-emerald-600" />
+                        <span>Código SIRO CLUB de tu Compra</span>
+                      </div>
+                      <p
+                        className="font-mono text-sm font-black tracking-widest tabular-nums"
+                        style={{ color: accentColor }}
+                      >
+                        {invoice.siroClubIssuedCode}
+                      </p>
+                      <p className="text-[9.5px] text-slate-500">
+                        Presenta este código para girar la ruleta o canjear beneficios
+                        {invoice.siroClubIssuedExpiresAt
+                          ? ` · Válido hasta ${new Date(invoice.siroClubIssuedExpiresAt).toLocaleDateString('es-NI')}`
+                          : ''}
+                      </p>
+                    </div>
+                  )}
+                  {invoice.siroClubCode && (
+                    <div className={invoice.siroClubIssuedCode ? 'pt-1.5 border-t border-dashed border-slate-200' : ''}>
+                      <p className="text-[9.5px] font-semibold uppercase tracking-wider text-slate-500">
+                        Código SIRO CLUB Canjeado
+                      </p>
+                      <p className="font-mono text-[11px] font-bold text-slate-800">
+                        {invoice.siroClubCode}
+                        {invoice.siroClubPrizeName ? ` · ${invoice.siroClubPrizeName}` : ''}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Notas si existen */}
               {(invoice.notes || (isDelivery && invoice.deliveryNotes)) && (
                 <p className="text-[10.5px] text-slate-500 text-center leading-snug">
@@ -434,12 +548,12 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
 
               {/* Pie de Ticket con Código de Barras */}
               <div className="border-t border-dashed border-slate-300 pt-3.5 text-center space-y-2">
-                <DeterministicBarcode code={invoice.number} />
+                {fmt.mostrarCodigoBarras && <DeterministicBarcode code={invoice.number} />}
                 <div className="space-y-0.5">
                   <p className="font-bold text-[11px] text-slate-800">
-                    ¡Gracias por su preferencia!
+                    {fmt.mensajeGracias || '¡Gracias por su preferencia!'}
                   </p>
-                  {esCuotaFija && (
+                  {fmt.mostrarLeyendaLegal && esCuotaFija && (
                     <p className="text-[9.5px] font-semibold text-slate-600 pt-1">
                       {CUOTA_FIJA_LEYENDA_LEGAL}
                     </p>
@@ -449,8 +563,16 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
                       Aut. DGI: {company.autorizacionDgi}
                     </p>
                   )}
-                  {company.sitioWeb && (
+                  {fmt.piePersonalizado && (
+                    <p className="text-[9.5px] text-slate-500 leading-snug pt-0.5">
+                      {fmt.piePersonalizado}
+                    </p>
+                  )}
+                  {fmt.mostrarSitioWeb && company.sitioWeb && (
                     <p className="text-[9.5px] text-slate-400">{company.sitioWeb}</p>
+                  )}
+                  {fmt.mostrarRedesSociales && company.redesSociales && (
+                    <p className="text-[9.5px] text-slate-400">{company.redesSociales}</p>
                   )}
                 </div>
               </div>
@@ -458,12 +580,12 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
           </div>
         </div>
 
-        {/* Pie del Modal: ÚNICAMENTE Imprimir, PDF y Continuar */}
-        <div className="bg-white px-5 py-3.5 border-t border-slate-200 flex items-center justify-between gap-2.5">
+        {/* Pie del Modal: Imprimir, PDF, Editar (si aplica) y Continuar */}
+        <div className="bg-white px-5 py-3.5 border-t border-slate-200 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => printTicketDocument(invoice, company, isCopy)}
-            className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer size={15} />
             <span>Imprimir</span>
@@ -472,16 +594,27 @@ export const TicketComprobante: React.FC<TicketComprobanteProps> = ({
           <button
             type="button"
             onClick={() => downloadTicketPdf(invoice, company, isCopy)}
-            className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex-1 py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <FileDown size={15} />
             <span>PDF</span>
           </button>
 
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FileEdit size={15} />
+              <span>Editar</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>{continueLabel}</span>
             <ArrowRight size={15} />

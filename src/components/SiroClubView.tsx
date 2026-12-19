@@ -45,6 +45,7 @@ const PRIZE_TYPE_LABELS: Record<SiroClubPrizeType, string> = {
 
 const STATUS_LABELS: Record<SiroClubCodeStatus, string> = {
   DISPONIBLE: 'Disponible',
+  HABILITADO: 'Habilitado',
   RECLAMADO: 'Reclamado',
   UTILIZADO: 'Utilizado',
   VENCIDO: 'Vencido',
@@ -53,6 +54,7 @@ const STATUS_LABELS: Record<SiroClubCodeStatus, string> = {
 
 const STATUS_TONE: Record<SiroClubCodeStatus, string> = {
   DISPONIBLE: 'text-emerald-700',
+  HABILITADO: 'text-indigo-700',
   RECLAMADO: 'text-sky-700',
   UTILIZADO: 'text-slate-700',
   VENCIDO: 'text-amber-700',
@@ -534,10 +536,11 @@ export default function SiroClubView() {
 
       {/* KPI Strip */}
       {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
           {[
             { label: 'Generados', value: stats.totalGenerated },
             { label: 'Disponibles', value: stats.available },
+            { label: 'Habilitados', value: stats.enabled ?? 0 },
             { label: 'Reclamados', value: stats.claimed },
             { label: 'Canjeados', value: stats.redeemed },
             { label: 'Vencidos / Inact.', value: stats.expired + stats.deactivated },
@@ -651,6 +654,7 @@ export default function SiroClubView() {
                   [
                     'TODOS',
                     'DISPONIBLE',
+                    'HABILITADO',
                     'RECLAMADO',
                     'UTILIZADO',
                     'VENCIDO',
@@ -742,6 +746,11 @@ export default function SiroClubView() {
                               <span aria-hidden="true"> · </span>
                               <span className="font-mono text-[11px]">{c.batchId}</span>
                             </>
+                          )}
+                          {c.orderRef && (
+                            <div className="text-[11px] font-semibold text-indigo-700 font-mono tabular-nums">
+                              Voucher: {c.orderRef} · No repetible
+                            </div>
                           )}
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">

@@ -10,7 +10,7 @@
 --   2. Pega y ejecuta este script completo (100% idempotente y seguro)
 --   3. Qué hace automáticamente:
 --      - Elimina las 13 tablas obsoletas o sin uso (sin afectar datos activos)
---      - Crea/actualiza las 43 tablas reales usadas por los módulos activos
+--      - Crea/actualiza las 50 tablas reales usadas por los módulos activos
 --      - Limpia columnas heredadas obsoletas (asiento_id) y agrega beneficiario + extra_json
 --      - Crea todos los índices de rendimiento, source_id y candados anti-duplicados
 --      - Siembra las 19 categorías financieras oficiales (incluyendo Ganancia/Pérdida Cambiaria) y períodos mensuales
@@ -1213,7 +1213,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_planillas_periodo_tipo_norm ON public.plani
 CREATE UNIQUE INDEX IF NOT EXISTS uq_mov_fin_modulo_ref_activo ON public.movimientos_financieros (UPPER(TRIM(modulo_origen)), TRIM(referencia_id)) WHERE referencia_id IS NOT NULL AND TRIM(referencia_id) <> '' AND UPPER(TRIM(modulo_origen)) NOT IN ('MANUAL', 'OPERACION') AND UPPER(TRIM(COALESCE(estado, 'ACTIVO'))) = 'ACTIVO';
 
 -- =============================================================================
--- 12. SEMILLA BASE DE 17 CATEGORÍAS FINANCIERAS OFICIALES (INCLUYE DIFERENCIAL CAMBIARIO)
+-- 12. SEMILLA BASE DE 19 CATEGORÍAS FINANCIERAS OFICIALES (INCLUYE DIFERENCIAL CAMBIARIO)
 -- =============================================================================
 INSERT INTO public.categorias_financieras (id, nombre, tipo, descripcion, es_sistema, activa) VALUES
   ('cat_ing_ventas', 'Ventas de Contado', 'INGRESO', 'Ingresos por ventas directas sin IVA (Cuota Fija)', TRUE, TRUE),
@@ -1280,7 +1280,7 @@ BEGIN
 END $$;
 
 -- =============================================================================
--- 13. SEGURIDAD SUPABASE: ROW LEVEL SECURITY (RLS) EN LAS 43 TABLAS
+-- 13. SEGURIDAD SUPABASE: ROW LEVEL SECURITY (RLS) EN LAS 50 TABLAS
 -- =============================================================================
 DO $$
 DECLARE

@@ -301,6 +301,9 @@ export interface Invoice {
   siroClubCode?: string;
   siroClubDiscountAmount?: number;
   siroClubPrizeName?: string;
+  siroClubIssuedCode?: string;
+  siroClubIssuedExpiresAt?: string;
+  siroClubIssuedChannel?: string;
 }
 
 export interface CreditDebitNoteItem {
@@ -2090,6 +2093,7 @@ export interface SiroCategory {
 
 export type SiroClubCodeStatus =
   | 'DISPONIBLE'
+  | 'HABILITADO'
   | 'RECLAMADO'
   | 'UTILIZADO'
   | 'VENCIDO'
@@ -2174,7 +2178,7 @@ export interface SiroClubActivation {
   id: string;
   codeId: string;
   code: string;
-  action: 'GENERADO' | 'VALIDADO' | 'RECLAMADO' | 'CANJEADO' | 'DESACTIVADO' | 'RECHAZADO';
+  action: 'GENERADO' | 'HABILITADO' | 'VALIDADO' | 'RECLAMADO' | 'CANJEADO' | 'DESACTIVADO' | 'RECHAZADO';
   prizeId?: string;
   prizeName?: string;
   discountPercent?: number;
@@ -2188,6 +2192,7 @@ export interface SiroClubActivation {
 export interface SiroClubStats {
   totalGenerated: number;
   available: number;
+  enabled: number;
   claimed: number;
   redeemed: number;
   expired: number;
