@@ -2490,16 +2490,85 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     }
   });
 
+  const CLUB_WHEEL_COLORS = ['#941B38', '#F3EFE6', '#17464A', '#C6DAE7', '#111111', '#F3EFE6'];
+
+  const maskSiroClubCode = (rawCode: string): string => {
+    const parts = normalizeSiroCode(rawCode).split('-');
+    if (parts.length === 3 && parts[0] === 'SIRO') {
+      return `SIRO-****-${parts[2]}`;
+    }
+    return normalizeSiroCode(rawCode);
+  };
+
+  const buildClubCardCompat = (codeObj: SiroClubCode, effectiveStatus?: string) => {
+    const st = String(effectiveStatus || codeObj.status || 'DISPONIBLE').toUpperCase();
+    const estado =
+      st === 'UTILIZADO'
+        ? 'UTILIZADA'
+        : st === 'VENCIDO'
+        ? 'VENCIDA'
+        : st === 'DESACTIVADO'
+        ? 'BLOQUEADA'
+        : 'ACTIVA';
+    const expMs = codeObj.expiresAt ? Date.parse(codeObj.expiresAt) : NaN;
+    const diasRestantes = Number.isFinite(expMs)
+      ? Math.max(0, Math.ceil((expMs - Date.now()) / 86_400_000))
+      : null;
+    const hasSpun = st === 'RECLAMADO' || st === 'UTILIZADO';
+    const canSpin = st === 'DISPONIBLE' || st === 'HABILITADO';
+    return {
+      codigoEnmascarado: maskSiroClubCode(codeObj.code),
+      estado,
+      clienteId: null,
+      clienteNombre: 'Cliente SIRO CLUB',
+      fechaActivacion: codeObj.claimedAt || codeObj.issuedAt || null,
+      fechaVencimiento: codeObj.expiresAt || null,
+      diasRestantes,
+      porcentajeDescuento: hasSpun ? Number(codeObj.discountPercent || 0) : null,
+      premioLabel: hasSpun ? codeObj.prizeName || null : null,
+      giroRealizado: hasSpun,
+      puedeReclamar: false,
+      puedeGirar: canSpin,
+      puedeCanjear: st === 'RECLAMADO',
+    };
+  };
+
+  const loadClubWheelSegments = async () => {
+    try {
+      const prizes = ((await deps.getCollectionData('siro_club_prizes')) as SiroClubPrize[])
+        .filter((p) => p.status === 'ACTIVO')
+        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+      if (prizes.length < 2) return undefined;
+      return prizes.map((p, idx) => ({
+        id: p.id,
+        label: p.name,
+        porcentaje: Number(p.discountPercent || 0),
+        color: CLUB_WHEEL_COLORS[idx % CLUB_WHEEL_COLORS.length],
+        orden: Number(p.displayOrder || idx + 1),
+      }));
+    } catch {
+      return undefined;
+    }
+  };
+
   router.post('/catalog/v1/club/validate', async (req: Request, res: Response) => {
     if (!checkCatalogApiKey(req, res)) return;
     try {
-      const result = await validateClubCode(storeAdapter, normalizeSiroCode(String(req.body?.code || '')), {
-        ipAddress: req.ip,
-        actor: 'CATALOGO_DIGITAL',
-      });
+      const rawInput = String(req.body?.code || req.body?.codigo || '');
+      const [result, segmentosDisponibles] = await Promise.all([
+        validateClubCode(storeAdapter, normalizeSiroCode(rawInput), {
+          ipAddress: req.ip,
+          actor: 'CATALOGO_DIGITAL',
+        }),
+        loadClubWheelSegments(),
+      ]);
+      const tarjeta = result.code
+        ? buildClubCardCompat(result.code, result.effectiveStatus || result.code.status)
+        : null;
       res.json({
         valid: result.valid,
         reason: result.reason,
+        ...(!result.valid && result.reason ? { error: result.reason } : {}),
         status: result.effectiveStatus,
         code: result.code
           ? {
@@ -2511,6 +2580,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               expiresAt: result.code.expiresAt,
             }
           : null,
+        tarjeta,
+        ...(segmentosDisponibles ? { segmentosDisponibles } : {}),
       });
     } catch (e: any) {
       res.status(400).json({ error: e?.message || 'Código inválido' });
@@ -2520,10 +2591,12 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   router.post('/catalog/v1/club/spin', async (req: Request, res: Response) => {
     if (!checkCatalogApiKey(req, res)) return;
     try {
-      const result = await executeAtomicSpin(storeAdapter, String(req.body?.code || ''), {
+      const rawInput = String(req.body?.code || req.body?.codigo || '');
+      const result = await executeAtomicSpin(storeAdapter, rawInput, {
         ipAddress: req.ip,
         actor: 'CATALOGO_DIGITAL',
       });
+      const segmentosDisponibles = await loadClubWheelSegments();
       emitRealtime('siro_club', 'spun', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
       res.json({
         ok: true,
@@ -2537,6 +2610,13 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           discountPercent: result.prize.discountPercent,
           imageOrIcon: result.prize.imageOrIcon,
         },
+        premio: {
+          id: result.prize.id,
+          label: result.prize.name,
+          porcentaje: Number(result.prize.discountPercent || 0),
+        },
+        tarjeta: buildClubCardCompat(result.code, result.code.status),
+        ...(segmentosDisponibles ? { segmentosDisponibles } : {}),
       });
     } catch (e: any) {
       res.status(400).json({ error: e?.message || 'No se pudo procesar el giro de ruleta' });
@@ -2546,8 +2626,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   router.post('/catalog/v1/club/redeem', async (req: Request, res: Response) => {
     if (!checkCatalogApiKey(req, res)) return;
     try {
+      const rawInput = String(req.body?.code || req.body?.codigo || '');
       const result = await executeAtomicRedeem(storeAdapter, {
-        code: String(req.body?.code || ''),
+        code: rawInput,
         orderRef: req.body?.orderRef ? String(req.body.orderRef) : undefined,
         saleSubtotal: req.body?.saleSubtotal !== undefined ? Number(req.body.saleSubtotal) : undefined,
         actor: 'CATALOGO_DIGITAL',
@@ -2561,6 +2642,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         prizeName: result.code.prizeName,
         discountPercent: result.code.discountPercent,
         discountAmount: result.discountAmount,
+        tarjeta: buildClubCardCompat(result.code, result.code.status),
       });
     } catch (e: any) {
       res.status(400).json({ error: e?.message || 'No se pudo canjear el código' });
