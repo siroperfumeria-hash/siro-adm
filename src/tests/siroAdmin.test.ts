@@ -296,7 +296,7 @@ async function runUnitTests() {
   );
   const enabledRedeem = await executeAtomicRedeem(store, {
     code: firstAssigned.code,
-    orderRef: 'FAC-VOUCHER-02',
+    orderRef: 'FAC-REDEEM-01',
     saleSubtotal: 500,
     actor: 'tester',
   });

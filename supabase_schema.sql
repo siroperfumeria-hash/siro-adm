@@ -1443,10 +1443,36 @@ SELECT
       THEN p.extra_json->'tags'
     ELSE '[]'::jsonb
   END AS tags,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'mainImage', '')), '') AS main_image,
+  CASE
+    WHEN m_main.id IS NOT NULL
+      THEN 'data:' || m_main.mime_type || ';base64,' || REPLACE(ENCODE(m_main.binary_data, 'base64'), E'\n', '')
+    ELSE NULLIF(TRIM(COALESCE(p.extra_json->>'mainImage', '')), '')
+  END AS main_image,
   CASE
     WHEN jsonb_typeof(p.extra_json->'galleryImages') = 'array'
-      THEN p.extra_json->'galleryImages'
+      THEN COALESCE(
+        (
+          SELECT jsonb_agg(
+            CASE
+              WHEN jsonb_typeof(elem.val) = 'string'
+                AND TRIM(elem.val #>> '{}') ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
+                THEN COALESCE(
+                  (
+                    SELECT to_jsonb('data:' || mg.mime_type || ';base64,' || REPLACE(ENCODE(mg.binary_data, 'base64'), E'\n', ''))
+                    FROM public.siro_media mg
+                    WHERE mg.id = SUBSTRING(TRIM(elem.val #>> '{}') FROM 'img_[a-f0-9]{16,40}$')
+                    LIMIT 1
+                  ),
+                  elem.val
+                )
+              ELSE elem.val
+            END
+            ORDER BY elem.ord
+          )
+          FROM jsonb_array_elements(p.extra_json->'galleryImages') WITH ORDINALITY AS elem(val, ord)
+        ),
+        '[]'::jsonb
+      )
     ELSE '[]'::jsonb
   END AS gallery_images,
   CASE
@@ -1465,6 +1491,9 @@ SELECT
   END AS custom_attributes,
   p.updated_at
 FROM public.productos p
+LEFT JOIN public.siro_media m_main
+  ON TRIM(COALESCE(p.extra_json->>'mainImage', '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
+ AND m_main.id = SUBSTRING(TRIM(p.extra_json->>'mainImage') FROM 'img_[a-f0-9]{16,40}$')
 WHERE (
   CASE
     WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
@@ -1484,7 +1513,11 @@ SELECT
   c.name,
   c.slug,
   COALESCE(c.description, '') AS description,
-  NULLIF(TRIM(COALESCE(c.cover_image, '')), '') AS cover_image,
+  CASE
+    WHEN m_cov.id IS NOT NULL
+      THEN 'data:' || m_cov.mime_type || ';base64,' || REPLACE(ENCODE(m_cov.binary_data, 'base64'), E'\n', '')
+    ELSE NULLIF(TRIM(COALESCE(c.cover_image, '')), '')
+  END AS cover_image,
   NULLIF(TRIM(COALESCE(c.category, '')), '') AS category,
   c.display_order,
   CASE
@@ -1497,6 +1530,9 @@ SELECT
   END AS visual_config,
   c.updated_at
 FROM public.siro_collections c
+LEFT JOIN public.siro_media m_cov
+  ON TRIM(COALESCE(c.cover_image, '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
+ AND m_cov.id = SUBSTRING(TRIM(c.cover_image) FROM 'img_[a-f0-9]{16,40}$')
 WHERE c.is_active = TRUE
 ORDER BY c.display_order ASC, c.id ASC;
 
@@ -1540,11 +1576,18 @@ SELECT
   COALESCE(pr.description, '') AS description,
   pr.prize_type,
   pr.discount_percent,
-  NULLIF(TRIM(COALESCE(pr.image_or_icon, '')), '') AS image_or_icon,
+  CASE
+    WHEN m_pr.id IS NOT NULL
+      THEN 'data:' || m_pr.mime_type || ';base64,' || REPLACE(ENCODE(m_pr.binary_data, 'base64'), E'\n', '')
+    ELSE NULLIF(TRIM(COALESCE(pr.image_or_icon, '')), '')
+  END AS image_or_icon,
   pr.starts_at,
   pr.ends_at,
   pr.display_order
 FROM public.siro_club_prizes pr
+LEFT JOIN public.siro_media m_pr
+  ON TRIM(COALESCE(pr.image_or_icon, '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
+ AND m_pr.id = SUBSTRING(TRIM(pr.image_or_icon) FROM 'img_[a-f0-9]{16,40}$')
 WHERE UPPER(TRIM(COALESCE(pr.status, ''))) = 'ACTIVO'
 ORDER BY pr.display_order ASC, pr.id ASC;
 
