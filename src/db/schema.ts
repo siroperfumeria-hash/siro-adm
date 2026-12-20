@@ -1263,6 +1263,39 @@ export const siroMedia = pgTable(
   ]
 );
 
+export const siroWebOrders = pgTable(
+  'siro_web_orders',
+  {
+    id: serial('id').primaryKey(),
+    sourceId: text('source_id').notNull(),
+    orderNumber: text('order_number').notNull(),
+    channel: text('channel').notNull().default('whatsapp'),
+    status: text('status').notNull().default('pendiente'),
+    customerName: text('customer_name').notNull(),
+    customerPhone: text('customer_phone'),
+    customerNotes: text('customer_notes'),
+    itemsJson: jsonb('items_json').notNull().default([]),
+    subtotal: numeric('subtotal', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    shipping: numeric('shipping', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    promoCode: text('promo_code'),
+    maskedCode: text('masked_code'),
+    prizeId: text('prize_id'),
+    prizeName: text('prize_name'),
+    discountPercent: numeric('discount_percent', { precision: 6, scale: 2 }).notNull().default('0.00'),
+    discountAmount: numeric('discount_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    total: numeric('total', { precision: 12, scale: 2 }).notNull().default('0.00'),
+    stockUpdatesJson: jsonb('stock_updates_json').default({}),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_siro_web_orders_source_id').on(table.sourceId),
+    uniqueIndex('uq_siro_web_orders_order_number').on(table.orderNumber),
+    index('idx_siro_web_orders_created').on(table.createdAt),
+    index('idx_siro_web_orders_promo_code').on(table.promoCode),
+  ]
+);
+
 // =====================================================================
 // RELACIONES DRIZZLE ORM
 // =====================================================================

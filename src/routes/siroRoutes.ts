@@ -40,6 +40,11 @@ import {
   validateClubCode,
   type SiroClubStoreAdapter,
 } from '../services/siroClubService';
+import {
+  createAtomicWebOrder,
+  listWebOrders,
+  previewWebOrder,
+} from '../services/siroOrderService';
 import type {
   Bodega,
   Invoice,
@@ -2646,6 +2651,82 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
       });
     } catch (e: any) {
       res.status(400).json({ error: e?.message || 'No se pudo canjear el código' });
+    }
+  });
+
+  // Pedidos Web / WhatsApp (validación estricta de premios SIRO CLUB + stock atómico)
+  router.get(
+    '/siro/web-orders',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['ventas.ver', 'productos.ver', 'dashboard.ver']),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const limit = req.query.limit ? Number(req.query.limit) : 100;
+        const orders = await listWebOrders(storeAdapter, limit);
+        res.json({ orders, count: orders.length });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo pedidos web/WhatsApp') });
+      }
+    }
+  );
+
+  router.post('/catalog/v1/orders/preview', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const promoCode = req.body?.promoCode || req.body?.code || req.body?.codigo || null;
+      const preview = await previewWebOrder(storeAdapter, {
+        items: req.body?.items,
+        promoCode: promoCode ? String(promoCode) : null,
+      });
+      res.status(preview.ok ? 200 : 400).json(preview);
+    } catch (e: any) {
+      res.status(400).json({
+        ok: false,
+        valido: false,
+        porcentajeDescuento: 0,
+        montoDescuentoEstimado: 0,
+        diasRestantes: null,
+        subtotal: 0,
+        shipping: 0,
+        total: 0,
+        error: e?.message || 'No se pudo validar el pedido.',
+      });
+    }
+  });
+
+  router.post('/catalog/v1/orders', async (req: Request, res: Response) => {
+    if (!checkCatalogApiKey(req, res)) return;
+    try {
+      const promoCode = req.body?.promoCode || req.body?.code || req.body?.codigo || null;
+      const order = await createAtomicWebOrder(storeAdapter, {
+        items: req.body?.items,
+        customerName: req.body?.customerName,
+        customerPhone: req.body?.customerPhone,
+        customerNotes: req.body?.customerNotes,
+        channel: req.body?.channel,
+        promoCode: promoCode ? String(promoCode) : null,
+        ipAddress: req.ip,
+      });
+      emitRealtime('siro_club', 'web_order_created', order.id, 'CATALOGO_WEB', order.orderNumber);
+      res.status(201).json({
+        ok: true,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        subtotal: order.subtotal,
+        shipping: order.shipping,
+        discountPercent: order.discountPercent,
+        discountAmount: order.discountAmount,
+        total: order.total,
+        maskedCode: order.maskedCode || null,
+        prizeName: order.prizeName || null,
+        stockUpdates: order.stockUpdates,
+        ...(order.tarjeta ? { tarjeta: order.tarjeta } : {}),
+      });
+    } catch (e: any) {
+      res.status(400).json({
+        ok: false,
+        error: e?.message || 'No se pudo registrar el pedido.',
+      });
     }
   });
 

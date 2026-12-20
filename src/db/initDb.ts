@@ -13,7 +13,7 @@ import {
   migrateLegacyAppDocumentsToSingleSourceOfTruth,
 } from '../repositories/postgresRelationalStore';
 
-export const CURRENT_MIGRATION_VERSION = '20261219213000_siro_media_binary_storage';
+export const CURRENT_MIGRATION_VERSION = '20261220191500_siro_web_orders';
 
 let initializedPromise: Promise<boolean> | null = null;
 
@@ -209,6 +209,7 @@ export const ALL_ERP_TABLES = [
   'siro_club_probability_versions',
   'siro_club_activations',
   'siro_media',
+  'siro_web_orders',
 ] as const;
 
 async function runSchemaAndSeed(): Promise<boolean> {
@@ -1361,6 +1362,30 @@ async function runSchemaAndSeed(): Promise<boolean> {
         uploaded_by TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS public.siro_web_orders (
+        id SERIAL PRIMARY KEY,
+        source_id TEXT NOT NULL,
+        order_number TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'whatsapp',
+        status TEXT NOT NULL DEFAULT 'pendiente',
+        customer_name TEXT NOT NULL,
+        customer_phone TEXT,
+        customer_notes TEXT,
+        items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        shipping NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        promo_code TEXT,
+        masked_code TEXT,
+        prize_id TEXT,
+        prize_name TEXT,
+        discount_percent NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
+        discount_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+        stock_updates_json JSONB DEFAULT '{}'::jsonb,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
     `);
 
     // Agregar columna aditiva extra_json JSONB en todas las tablas relacionales individuales
@@ -1467,6 +1492,10 @@ async function runSchemaAndSeed(): Promise<boolean> {
       CREATE INDEX IF NOT EXISTS idx_siro_club_activations_code ON public.siro_club_activations (code);
       CREATE INDEX IF NOT EXISTS idx_siro_club_activations_created ON public.siro_club_activations (created_at DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_media_sha256 ON public.siro_media (sha256) WHERE sha256 IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_web_orders_source_id ON public.siro_web_orders (source_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_web_orders_order_number ON public.siro_web_orders (order_number);
+      CREATE INDEX IF NOT EXISTS idx_siro_web_orders_created ON public.siro_web_orders (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_siro_web_orders_promo_code ON public.siro_web_orders (promo_code) WHERE promo_code IS NOT NULL AND TRIM(promo_code) <> '';
     `);
 
     // =========================================================================

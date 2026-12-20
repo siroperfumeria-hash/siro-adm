@@ -1,8 +1,8 @@
 -- =============================================================================
 -- SIGMA ERP (NICARAGUA · RÉGIMEN CUOTA FIJA) — ESQUEMA SQL LIMPIO PARA SUPABASE
 -- =============================================================================
--- Versión de migración: 20261219213000_siro_media_binary_storage
--- Arquitectura: 100% Relacional PostgreSQL / Supabase (51 tablas activas reales)
+-- Versión de migración: 20261220191500_siro_web_orders
+-- Arquitectura: 100% Relacional PostgreSQL / Supabase (52 tablas activas reales)
 -- Sincronizado 1:1 con src/db/schema.ts, src/db/initDb.ts y postgresRelationalSync.ts
 --
 -- Cómo ejecutar en Supabase:
@@ -10,7 +10,7 @@
 --   2. Pega y ejecuta este script completo (100% idempotente y seguro)
 --   3. Qué hace automáticamente:
 --      - Elimina las 13 tablas obsoletas o sin uso (sin afectar datos activos)
---      - Crea/actualiza las 51 tablas reales usadas por los módulos activos
+--      - Crea/actualiza las 52 tablas reales usadas por los módulos activos
 --      - Limpia columnas heredadas obsoletas (asiento_id) y agrega beneficiario + extra_json
 --      - Crea todos los índices de rendimiento, source_id y candados anti-duplicados
 --      - Siembra las 19 categorías financieras oficiales (incluyendo Ganancia/Pérdida Cambiaria) y períodos mensuales
@@ -1132,6 +1132,35 @@ CREATE TABLE IF NOT EXISTS public.siro_media (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_media_sha256 ON public.siro_media (sha256) WHERE sha256 IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS public.siro_web_orders (
+  id SERIAL PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  order_number TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'whatsapp',
+  status TEXT NOT NULL DEFAULT 'pendiente',
+  customer_name TEXT NOT NULL,
+  customer_phone TEXT,
+  customer_notes TEXT,
+  items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  shipping NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  promo_code TEXT,
+  masked_code TEXT,
+  prize_id TEXT,
+  prize_name TEXT,
+  discount_percent NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
+  discount_amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  stock_updates_json JSONB DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_web_orders_source_id ON public.siro_web_orders (source_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_web_orders_order_number ON public.siro_web_orders (order_number);
+CREATE INDEX IF NOT EXISTS idx_siro_web_orders_created ON public.siro_web_orders (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_siro_web_orders_promo_code ON public.siro_web_orders (promo_code) WHERE promo_code IS NOT NULL AND TRIM(promo_code) <> '';
+
 -- =============================================================================
 -- 10. MIGRACIÓN IDEMPOTENTE DE COLUMNAS PARA BASES EXISTENTES EN SUPABASE
 -- =============================================================================
@@ -1356,7 +1385,8 @@ BEGIN
     'siro_club_codes',
     'siro_club_probability_versions',
     'siro_club_activations',
-    'siro_media'
+    'siro_media',
+    'siro_web_orders'
   ]
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
@@ -1624,7 +1654,7 @@ END $$;
 -- 14. REGISTRO DE VERSIÓN DE MIGRACIÓN APLICADA
 -- =============================================================================
 INSERT INTO public.sigma_schema_migrations (version)
-VALUES ('20261219213000_siro_media_binary_storage')
+VALUES ('20261220191500_siro_web_orders')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;
