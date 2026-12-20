@@ -765,7 +765,7 @@ export default function SiroProductSheetsView({
       <input
         ref={fileReplaceRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -1572,7 +1572,7 @@ export default function SiroProductSheetsView({
                           <input
                             type="file"
                             multiple
-                            accept="image/png,image/jpeg,image/webp"
+                            accept="image/png,image/jpeg,.png,.jpg,.jpeg"
                             className="hidden"
                             onChange={(e) => {
                               void handleUploadNewImages(e.target.files);
@@ -1581,7 +1581,7 @@ export default function SiroProductSheetsView({
                           />
                         </label>
                         <span className="text-[11px] text-slate-500">
-                          PNG, JPEG o WEBP (máx. 2 MB por foto). También puedes arrastrar la galería para reordenar.
+                          PNG o JPG/JPEG (máx. 2 MB por foto). Se guarda en binario en la base de datos. También puedes arrastrar la galería para reordenar.
                         </span>
                       </div>
 

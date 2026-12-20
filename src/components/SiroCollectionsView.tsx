@@ -501,10 +501,10 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
                 <div className="flex flex-wrap items-center gap-3">
                   <label className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer font-medium">
                     <ImagePlus size={14} />
-                    <span>{uploadingCover ? 'Subiendo...' : 'Subir Portada (PNG/JPG/WEBP)'}</span>
+                    <span>{uploadingCover ? 'Subiendo...' : 'Subir Portada (PNG/JPG)'}</span>
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
+                      accept="image/png,image/jpeg,.png,.jpg,.jpeg"
                       onChange={handleCoverUpload}
                       className="hidden"
                     />

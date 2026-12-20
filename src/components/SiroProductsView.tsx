@@ -456,7 +456,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
             Subir
             <input
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,.png,.jpg,.jpeg"
               className="hidden"
               onChange={async (e) => {
                 const f = e.target.files?.[0];
@@ -959,7 +959,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                       <span>{uploadingImg ? 'Subiendo...' : 'Subir Principal'}</span>
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
                         className="hidden"
                         onChange={(e) => void handleUploadImages(e, true)}
                       />
@@ -970,7 +970,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                       <input
                         type="file"
                         multiple
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
                         className="hidden"
                         onChange={(e) => void handleUploadImages(e, false)}
                       />

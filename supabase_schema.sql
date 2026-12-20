@@ -1,8 +1,8 @@
 -- =============================================================================
 -- SIGMA ERP (NICARAGUA · RÉGIMEN CUOTA FIJA) — ESQUEMA SQL LIMPIO PARA SUPABASE
 -- =============================================================================
--- Versión de migración: 20261215193000_siro_admin_perfumes_and_club
--- Arquitectura: 100% Relacional PostgreSQL / Supabase (50 tablas activas reales)
+-- Versión de migración: 20261219213000_siro_media_binary_storage
+-- Arquitectura: 100% Relacional PostgreSQL / Supabase (51 tablas activas reales)
 -- Sincronizado 1:1 con src/db/schema.ts, src/db/initDb.ts y postgresRelationalSync.ts
 --
 -- Cómo ejecutar en Supabase:
@@ -10,7 +10,7 @@
 --   2. Pega y ejecuta este script completo (100% idempotente y seguro)
 --   3. Qué hace automáticamente:
 --      - Elimina las 13 tablas obsoletas o sin uso (sin afectar datos activos)
---      - Crea/actualiza las 50 tablas reales usadas por los módulos activos
+--      - Crea/actualiza las 51 tablas reales usadas por los módulos activos
 --      - Limpia columnas heredadas obsoletas (asiento_id) y agrega beneficiario + extra_json
 --      - Crea todos los índices de rendimiento, source_id y candados anti-duplicados
 --      - Siembra las 19 categorías financieras oficiales (incluyendo Ganancia/Pérdida Cambiaria) y períodos mensuales
@@ -1080,6 +1080,7 @@ CREATE TABLE IF NOT EXISTS public.siro_club_codes (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_codes_source_id ON public.siro_club_codes (source_id);
 CREATE INDEX IF NOT EXISTS idx_siro_club_codes_status ON public.siro_club_codes (status);
+CREATE INDEX IF NOT EXISTS idx_siro_club_codes_order_ref ON public.siro_club_codes (order_ref) WHERE order_ref IS NOT NULL AND TRIM(order_ref) <> '';
 
 CREATE TABLE IF NOT EXISTS public.siro_club_probability_versions (
   id SERIAL PRIMARY KEY,
@@ -1117,6 +1118,19 @@ CREATE TABLE IF NOT EXISTS public.siro_club_activations (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_activations_source_id ON public.siro_club_activations (source_id);
 CREATE INDEX IF NOT EXISTS idx_siro_club_activations_code ON public.siro_club_activations (code);
 CREATE INDEX IF NOT EXISTS idx_siro_club_activations_created ON public.siro_club_activations (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.siro_media (
+  id TEXT PRIMARY KEY,
+  filename TEXT,
+  mime_type TEXT NOT NULL CHECK (mime_type IN ('image/png', 'image/jpeg')),
+  size_bytes INTEGER NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 2097152),
+  sha256 TEXT,
+  binary_data BYTEA NOT NULL,
+  uploaded_by TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_media_sha256 ON public.siro_media (sha256) WHERE sha256 IS NOT NULL;
 
 -- =============================================================================
 -- 10. MIGRACIÓN IDEMPOTENTE DE COLUMNAS PARA BASES EXISTENTES EN SUPABASE
@@ -1280,7 +1294,7 @@ BEGIN
 END $$;
 
 -- =============================================================================
--- 13. SEGURIDAD SUPABASE: ROW LEVEL SECURITY (RLS) EN LAS 50 TABLAS
+-- 13. SEGURIDAD SUPABASE: ROW LEVEL SECURITY (RLS) EN LAS 51 TABLAS
 -- =============================================================================
 DO $$
 DECLARE
@@ -1341,7 +1355,8 @@ BEGIN
     'siro_club_prizes',
     'siro_club_codes',
     'siro_club_probability_versions',
-    'siro_club_activations'
+    'siro_club_activations',
+    'siro_media'
   ]
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
@@ -1355,10 +1370,218 @@ BEGIN
 END $$;
 
 -- =============================================================================
+-- 13.5 VISTAS PÚBLICAS DE SOLO LECTURA PARA CATÁLOGO WEB SIRO
+--      (Sincronizado con supabase_siro_catalog_public.sql — sin costos ni códigos privados)
+-- =============================================================================
+
+DROP VIEW IF EXISTS public.catalogo_productos_siro;
+CREATE VIEW public.catalogo_productos_siro AS
+SELECT
+  COALESCE(NULLIF(TRIM(p.source_id), ''), p.id::TEXT) AS id,
+  p.codigo AS code,
+  p.nombre AS name,
+  COALESCE(NULLIF(TRIM(p.marca), ''), NULLIF(TRIM(p.extra_json->>'brand'), ''), 'SIRO') AS brand,
+  COALESCE(p.extra_json->>'description', '') AS description,
+  COALESCE(p.precio_venta, 0)::NUMERIC(12, 2) AS price,
+  GREATEST(0, COALESCE(p.stock_actual, 0))::NUMERIC(12, 2) AS stock,
+  (COALESCE(p.stock_actual, 0) > 0) AS available,
+  p.categoria AS category,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'categories') = 'array'
+      THEN p.extra_json->'categories'
+    WHEN NULLIF(TRIM(COALESCE(p.categoria, '')), '') IS NOT NULL
+      THEN jsonb_build_array(TRIM(p.categoria))
+    ELSE '[]'::jsonb
+  END AS categories,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') AS collection,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'collections') = 'array'
+      THEN p.extra_json->'collections'
+    ELSE '[]'::jsonb
+  END AS collections,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array'
+      THEN p.extra_json->'collectionIds'
+    ELSE '[]'::jsonb
+  END AS collection_ids,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'gender', '')), '') AS gender,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'concentration', '')), '') AS concentration,
+  COALESCE(
+    NULLIF(TRIM(COALESCE(p.extra_json->>'size', '')), ''),
+    CASE
+      WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\.[0-9]+)?$'
+        THEN TRIM(p.extra_json->>'sizeMl') || ' ml'
+      ELSE NULL
+    END
+  ) AS size,
+  CASE
+    WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\.[0-9]+)?$'
+      THEN (p.extra_json->>'sizeMl')::NUMERIC
+    ELSE NULL
+  END AS size_ml,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'olfactoryFamily', '')), '') AS olfactory_family,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'topNotes', '')), '') AS top_notes,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'heartNotes', '')), '') AS heart_notes,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'baseNotes', '')), '') AS base_notes,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'mainAccords') = 'array'
+      THEN p.extra_json->'mainAccords'
+    ELSE '[]'::jsonb
+  END AS main_accords,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'recommendedSeason') = 'array'
+      THEN p.extra_json->'recommendedSeason'
+    ELSE '[]'::jsonb
+  END AS recommended_season,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'usageOccasion') = 'array'
+      THEN p.extra_json->'usageOccasion'
+    ELSE '[]'::jsonb
+  END AS usage_occasion,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'tags') = 'array'
+      THEN p.extra_json->'tags'
+    ELSE '[]'::jsonb
+  END AS tags,
+  NULLIF(TRIM(COALESCE(p.extra_json->>'mainImage', '')), '') AS main_image,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'galleryImages') = 'array'
+      THEN p.extra_json->'galleryImages'
+    ELSE '[]'::jsonb
+  END AS gallery_images,
+  CASE
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+      THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+      THEN 'borrador'
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+      THEN 'archivado'
+    ELSE 'publicado'
+  END AS catalog_status,
+  CASE
+    WHEN jsonb_typeof(p.extra_json->'customAttributes') = 'object'
+      THEN p.extra_json->'customAttributes'
+    ELSE '{}'::jsonb
+  END AS custom_attributes,
+  p.updated_at
+FROM public.productos p
+WHERE (
+  CASE
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+      THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+      THEN 'borrador'
+    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+      THEN 'archivado'
+    ELSE 'publicado'
+  END
+) = 'publicado';
+
+DROP VIEW IF EXISTS public.catalogo_colecciones_siro;
+CREATE VIEW public.catalogo_colecciones_siro AS
+SELECT
+  COALESCE(NULLIF(TRIM(c.source_id), ''), c.id::TEXT) AS id,
+  c.name,
+  c.slug,
+  COALESCE(c.description, '') AS description,
+  NULLIF(TRIM(COALESCE(c.cover_image, '')), '') AS cover_image,
+  NULLIF(TRIM(COALESCE(c.category, '')), '') AS category,
+  c.display_order,
+  CASE
+    WHEN jsonb_typeof(c.product_ids_json) = 'array' THEN c.product_ids_json
+    ELSE '[]'::jsonb
+  END AS product_ids,
+  CASE
+    WHEN jsonb_typeof(c.visual_config_json) = 'object' THEN c.visual_config_json
+    ELSE '{}'::jsonb
+  END AS visual_config,
+  c.updated_at
+FROM public.siro_collections c
+WHERE c.is_active = TRUE
+ORDER BY c.display_order ASC, c.id ASC;
+
+DROP VIEW IF EXISTS public.catalogo_categorias_siro;
+CREATE VIEW public.catalogo_categorias_siro AS
+SELECT
+  COALESCE(NULLIF(TRIM(c.source_id), ''), c.id::TEXT) AS id,
+  c.name,
+  c.slug,
+  COALESCE(c.description, '') AS description,
+  c.parent_id,
+  c.display_order,
+  c.updated_at
+FROM public.siro_categories c
+WHERE c.is_active = TRUE
+ORDER BY c.display_order ASC, c.id ASC;
+
+DROP VIEW IF EXISTS public.catalogo_atributos_siro;
+CREATE VIEW public.catalogo_atributos_siro AS
+SELECT
+  COALESCE(NULLIF(TRIM(a.source_id), ''), a.id::TEXT) AS id,
+  a.name,
+  a.key,
+  a.field_type,
+  a.required,
+  CASE
+    WHEN jsonb_typeof(a.options_json) = 'array' THEN a.options_json
+    ELSE '[]'::jsonb
+  END AS options,
+  a.display_order,
+  a.updated_at
+FROM public.siro_attributes a
+WHERE a.is_active = TRUE
+ORDER BY a.display_order ASC, a.id ASC;
+
+DROP VIEW IF EXISTS public.catalogo_siro_club_premios;
+CREATE VIEW public.catalogo_siro_club_premios AS
+SELECT
+  COALESCE(NULLIF(TRIM(pr.source_id), ''), pr.id::TEXT) AS id,
+  pr.name,
+  COALESCE(pr.description, '') AS description,
+  pr.prize_type,
+  pr.discount_percent,
+  NULLIF(TRIM(COALESCE(pr.image_or_icon, '')), '') AS image_or_icon,
+  pr.starts_at,
+  pr.ends_at,
+  pr.display_order
+FROM public.siro_club_prizes pr
+WHERE UPPER(TRIM(COALESCE(pr.status, ''))) = 'ACTIVO'
+ORDER BY pr.display_order ASC, pr.id ASC;
+
+DO $$
+DECLARE
+  v TEXT;
+  has_anon BOOLEAN;
+  has_auth BOOLEAN;
+BEGIN
+  SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') INTO has_anon;
+  SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') INTO has_auth;
+
+  FOREACH v IN ARRAY ARRAY[
+    'catalogo_productos_siro',
+    'catalogo_colecciones_siro',
+    'catalogo_categorias_siro',
+    'catalogo_atributos_siro',
+    'catalogo_siro_club_premios'
+  ]
+  LOOP
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC', v);
+    IF has_anon THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM anon', v);
+      EXECUTE format('GRANT SELECT ON public.%I TO anon', v);
+    END IF;
+    IF has_auth THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM authenticated', v);
+      EXECUTE format('GRANT SELECT ON public.%I TO authenticated', v);
+    END IF;
+  END LOOP;
+END $$;
+
+-- =============================================================================
 -- 14. REGISTRO DE VERSIÓN DE MIGRACIÓN APLICADA
 -- =============================================================================
 INSERT INTO public.sigma_schema_migrations (version)
-VALUES ('20261215193000_siro_admin_perfumes_and_club')
+VALUES ('20261219213000_siro_media_binary_storage')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

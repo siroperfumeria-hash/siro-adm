@@ -20,6 +20,13 @@ import {
   type SiroRealtimeDomain,
 } from '../services/realtimeHub';
 import {
+  detectAllowedPngOrJpegMime,
+  isValidSiroMediaId,
+  loadSiroBinaryMedia,
+  saveSiroBinaryMedia,
+  SIRO_MEDIA_MAX_BYTES,
+} from '../services/siroMediaService';
+import {
   computeEffectiveCodeStatus,
   computeSiroClubStats,
   executeAtomicRedeem,
@@ -100,41 +107,6 @@ function slugify(input: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80);
-}
-
-function detectImageMimeFromMagicBytes(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
-  if (buf.length < 12) return null;
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  // WEBP: RIFF....WEBP
-  if (
-    buf[0] === 0x52 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x46 &&
-    buf[8] === 0x57 &&
-    buf[9] === 0x45 &&
-    buf[10] === 0x42 &&
-    buf[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return null;
 }
 
 function checkCatalogApiKey(req: Request, res: Response): boolean {
@@ -359,25 +331,70 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     async (req: AuthRequest, res) => {
       try {
         const dataUrl = String(req.body?.dataUrl || '').trim();
-        const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+        const m = /^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
         if (!m) {
-          return res.status(400).json({ error: 'Formato de imagen inválido. Solo se admite PNG, JPEG o WEBP.' });
+          return res.status(400).json({ error: 'Formato de imagen inválido. Solo se admite PNG o JPG/JPEG.' });
         }
         const buf = Buffer.from(m[2], 'base64');
-        if (buf.length === 0 || buf.length > 2 * 1024 * 1024) {
+        if (buf.length === 0 || buf.length > SIRO_MEDIA_MAX_BYTES) {
           return res.status(400).json({ error: 'La imagen debe pesar entre 1 byte y 2 MB.' });
         }
-        const realMime = detectImageMimeFromMagicBytes(buf);
+        const realMime = detectAllowedPngOrJpegMime(buf);
         if (!realMime) {
-          return res.status(400).json({ error: 'Contenido binario no corresponde a una imagen PNG, JPEG o WEBP válida.' });
+          return res.status(400).json({ error: 'El archivo binario no corresponde a una imagen PNG o JPG/JPEG válida.' });
         }
-        const normalizedUrl = `data:${realMime};base64,${buf.toString('base64')}`;
-        res.json({ ok: true, imageUrl: normalizedUrl, mime: realMime, bytes: buf.length });
+        const stored = await saveSiroBinaryMedia(deps.getPool(), {
+          data: buf,
+          filename: typeof req.body?.filename === 'string' ? req.body.filename : null,
+          uploadedBy: req.user?.email || req.user?.uid || req.user?.name || null,
+        });
+        res.json({
+          ok: true,
+          id: stored.id,
+          imageUrl: stored.imageUrl,
+          mime: stored.mimeType,
+          bytes: stored.sizeBytes,
+          sha256: stored.sha256,
+          storage: stored.storage,
+          deduplicated: stored.deduplicated,
+        });
       } catch (e: any) {
-        res.status(500).json({ error: safeServerErrorMessage(e, 'Error procesando imagen') });
+        res.status(400).json({ error: safeServerErrorMessage(e, 'Error guardando la imagen en formato binario') });
       }
     }
   );
+
+  const serveBinaryMedia = async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!isValidSiroMediaId(id)) {
+        return res.status(400).json({ error: 'Identificador de imagen inválido.' });
+      }
+      const media = await loadSiroBinaryMedia(deps.getPool(), id);
+      if (!media) {
+        return res.status(404).json({ error: 'Imagen no encontrada.' });
+      }
+      const etag = `"${media.sha256}"`;
+      res.removeHeader('Pragma');
+      res.setHeader('Content-Type', media.mimeType);
+      res.setHeader('Content-Length', String(media.sizeBytes));
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('ETag', etag);
+
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+      return res.status(200).send(media.data);
+    } catch (e: any) {
+      return res.status(500).json({ error: safeServerErrorMessage(e, 'Error leyendo imagen binaria') });
+    }
+  };
+
+  router.get('/catalog/v1/media/:id', serveBinaryMedia);
+  router.get('/siro/media/:id', serveBinaryMedia);
 
   router.post(
     '/siro/products',

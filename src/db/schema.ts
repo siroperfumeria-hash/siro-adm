@@ -10,6 +10,7 @@ import {
   jsonb,
   index,
   uniqueIndex,
+  customType,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
@@ -1236,6 +1237,29 @@ export const siroClubActivations = pgTable(
     uniqueIndex('uq_siro_club_activations_source_id').on(table.sourceId),
     index('idx_siro_club_activations_code').on(table.code),
     index('idx_siro_club_activations_created').on(table.createdAt),
+  ]
+);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+export const siroMedia = pgTable(
+  'siro_media',
+  {
+    id: text('id').primaryKey(),
+    filename: text('filename'),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256'),
+    binaryData: bytea('binary_data').notNull(),
+    uploadedBy: text('uploaded_by'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('uq_siro_media_sha256').on(table.sha256),
   ]
 );
 

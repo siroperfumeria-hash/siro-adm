@@ -13,7 +13,7 @@ import {
   migrateLegacyAppDocumentsToSingleSourceOfTruth,
 } from '../repositories/postgresRelationalStore';
 
-export const CURRENT_MIGRATION_VERSION = '20261215193000_siro_admin_perfumes_and_club';
+export const CURRENT_MIGRATION_VERSION = '20261219213000_siro_media_binary_storage';
 
 let initializedPromise: Promise<boolean> | null = null;
 
@@ -208,6 +208,7 @@ export const ALL_ERP_TABLES = [
   'siro_club_codes',
   'siro_club_probability_versions',
   'siro_club_activations',
+  'siro_media',
 ] as const;
 
 async function runSchemaAndSeed(): Promise<boolean> {
@@ -1349,6 +1350,17 @@ async function runSchemaAndSeed(): Promise<boolean> {
         details TEXT,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS public.siro_media (
+        id TEXT PRIMARY KEY,
+        filename TEXT,
+        mime_type TEXT NOT NULL CHECK (mime_type IN ('image/png', 'image/jpeg')),
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 2097152),
+        sha256 TEXT,
+        binary_data BYTEA NOT NULL,
+        uploaded_by TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
     `);
 
     // Agregar columna aditiva extra_json JSONB en todas las tablas relacionales individuales
@@ -1448,11 +1460,13 @@ async function runSchemaAndSeed(): Promise<boolean> {
       CREATE INDEX IF NOT EXISTS idx_siro_club_prizes_status ON public.siro_club_prizes (status);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_codes_source_id ON public.siro_club_codes (source_id);
       CREATE INDEX IF NOT EXISTS idx_siro_club_codes_status ON public.siro_club_codes (status);
+      CREATE INDEX IF NOT EXISTS idx_siro_club_codes_order_ref ON public.siro_club_codes (order_ref) WHERE order_ref IS NOT NULL AND TRIM(order_ref) <> '';
       CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_prob_ver_source_id ON public.siro_club_probability_versions (source_id);
       CREATE INDEX IF NOT EXISTS idx_siro_club_prob_ver_num ON public.siro_club_probability_versions (version_number);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_club_activations_source_id ON public.siro_club_activations (source_id);
       CREATE INDEX IF NOT EXISTS idx_siro_club_activations_code ON public.siro_club_activations (code);
       CREATE INDEX IF NOT EXISTS idx_siro_club_activations_created ON public.siro_club_activations (created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_siro_media_sha256 ON public.siro_media (sha256) WHERE sha256 IS NOT NULL;
     `);
 
     // =========================================================================

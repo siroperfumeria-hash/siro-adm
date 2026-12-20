@@ -884,10 +884,10 @@ async function runTests() {
       'Esquema Drizzle eliminó las 13 tablas obsoletas/descartadas'
     );
     assert(
-      ALL_ERP_TABLES.length === 50 &&
+      ALL_ERP_TABLES.length === 51 &&
         OBSOLETE_ERP_TABLES.length === 13 &&
         OBSOLETE_ERP_TABLES.every(t => !(ALL_ERP_TABLES as readonly string[]).includes(t)),
-      'initDb define exactamente 50 tablas activas y 13 tablas obsoletas a depurar sin solapamiento'
+      'initDb define exactamente 51 tablas activas y 13 tablas obsoletas a depurar sin solapamiento'
     );
     const uniqueIndexNames = new Set(BUSINESS_UNIQUE_INDEX_SPECS.map(s => s.name));
     assert(
