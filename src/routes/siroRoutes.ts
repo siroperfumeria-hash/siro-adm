@@ -293,13 +293,109 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   // ===========================================================================
   // 2. PRODUCTOS PERFUMERÍA (CRUD + DUPLICAR + ARCHIVAR + IMÁGENES)
   // ===========================================================================
+  const syncProductCollections = async (
+    productId: string,
+    cleanBody: Record<string, any>,
+    allowed: Record<string, any>,
+    existingCollections: SiroCollection[],
+    nowIso: string
+  ): Promise<{ collectionIds: string[]; collectionNames: string[]; changed: boolean }> => {
+    const requestedColRefs: string[] = Array.isArray(cleanBody.collectionIds)
+      ? cleanBody.collectionIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : Array.isArray(allowed.collections)
+      ? allowed.collections.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : [];
+
+    const refLowerSet = new Set(requestedColRefs.map((r) => r.toLowerCase()));
+    if (typeof allowed.collection === 'string' && allowed.collection.trim()) {
+      refLowerSet.add(allowed.collection.trim().toLowerCase());
+    }
+
+    const matchedColIds = new Set<string>();
+    const syncedCollectionIds: string[] = [];
+    const syncedCollectionNames: string[] = [];
+    let changed = false;
+
+    for (const col of existingCollections) {
+      const matches =
+        refLowerSet.has(col.id.toLowerCase()) ||
+        refLowerSet.has(col.name.trim().toLowerCase()) ||
+        refLowerSet.has(col.slug.trim().toLowerCase());
+      const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
+      const currentlyMember = prevIds.includes(productId);
+
+      if (matches) {
+        matchedColIds.add(col.id);
+        syncedCollectionIds.push(col.id);
+        syncedCollectionNames.push(col.name);
+        if (!currentlyMember) {
+          changed = true;
+          await deps.setDocResilient(
+            'siro_collections',
+            col.id,
+            { ...col, productIds: [...prevIds, productId], updatedAt: nowIso },
+            false
+          );
+        }
+      } else if (currentlyMember) {
+        changed = true;
+        await deps.setDocResilient(
+          'siro_collections',
+          col.id,
+          { ...col, productIds: prevIds.filter((pid) => pid !== productId), updatedAt: nowIso },
+          false
+        );
+      }
+    }
+
+    for (const rawRef of requestedColRefs) {
+      const matched = existingCollections.find(
+        (c) =>
+          c.id === rawRef ||
+          c.name.trim().toLowerCase() === rawRef.toLowerCase() ||
+          c.slug.trim().toLowerCase() === rawRef.toLowerCase()
+      );
+      if (!matched && !matchedColIds.has(rawRef)) {
+        const cleanName = sanitizePlainText(rawRef, 120);
+        if (cleanName && !syncedCollectionNames.includes(cleanName)) {
+          syncedCollectionNames.push(cleanName);
+        }
+      }
+    }
+
+    return { collectionIds: syncedCollectionIds, collectionNames: syncedCollectionNames, changed };
+  };
+
   router.get(
     '/siro/products',
     requireAuth,
     requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.ver', 'productos.ver', 'ventas.ver', 'dashboard.ver']),
     async (req: AuthRequest, res) => {
       try {
-        let items = (await deps.getCollectionData('productos')) as Product[];
+        const [rawItems, collections] = await Promise.all([
+          deps.getCollectionData('productos') as Promise<Product[]>,
+          deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+        ]);
+        let items = rawItems.map((p) => {
+          const resolvedCols = resolveProductCollections(p, collections);
+          return {
+            ...p,
+            catalogStatus: resolveEffectiveCatalogStatus(p),
+            sizeMl: parseSizeMl(p.size, p.sizeMl),
+            collectionIds: resolvedCols.collectionIds,
+            collections: resolvedCols.collectionNames,
+            categories: sanitizeStringList(
+              [p.category, ...(Array.isArray(p.categories) ? p.categories : [])],
+              12,
+              80
+            ),
+            mainAccords: Array.isArray(p.mainAccords) ? p.mainAccords : [],
+            recommendedSeason: Array.isArray(p.recommendedSeason) ? p.recommendedSeason : [],
+            usageOccasion: Array.isArray(p.usageOccasion) ? p.usageOccasion : [],
+            tags: Array.isArray(p.tags) ? p.tags : [],
+            galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+          };
+        });
         const q = String(req.query.q || '').trim().toLowerCase();
         const brand = String(req.query.brand || '').trim().toLowerCase();
         const category = String(req.query.category || '').trim().toLowerCase();
@@ -312,14 +408,39 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         }
         if (q) {
           items = items.filter((p) =>
-            [p.name, p.code, p.brand, p.category, p.collection, p.olfactoryFamily, p.description]
+            [
+              p.name,
+              p.code,
+              p.brand,
+              p.category,
+              p.collection,
+              ...(p.collections || []),
+              ...(p.tags || []),
+              p.olfactoryFamily,
+              p.topNotes,
+              p.heartNotes,
+              p.baseNotes,
+              p.description,
+            ]
               .filter(Boolean)
               .some((v) => String(v).toLowerCase().includes(q))
           );
         }
         if (brand) items = items.filter((p) => String(p.brand || '').toLowerCase() === brand);
-        if (category) items = items.filter((p) => String(p.category || '').toLowerCase() === category);
-        if (collection) items = items.filter((p) => String(p.collection || '').toLowerCase() === collection);
+        if (category) {
+          items = items.filter(
+            (p) =>
+              String(p.category || '').toLowerCase() === category ||
+              (p.categories || []).some((c) => c.toLowerCase() === category)
+          );
+        }
+        if (collection) {
+          items = items.filter(
+            (p) =>
+              String(p.collection || '').toLowerCase() === collection ||
+              (p.collections || []).some((c) => c.toLowerCase() === collection)
+          );
+        }
         if (status) items = items.filter((p) => String(p.productStatus || 'activo').toLowerCase() === status);
 
         res.json({ products: items, total: items.length });
@@ -429,25 +550,54 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         const minStock = Math.max(0, Number(allowed.minStock ?? 5));
         const nowIso = new Date().toISOString();
 
+        const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+        const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso);
+
+        const nextCategories = sanitizeStringList(
+          [
+            allowed.category || 'Perfumería',
+            ...(Array.isArray(allowed.categories) ? allowed.categories : []),
+          ],
+          12,
+          80
+        );
+        const primaryCategory = sanitizePlainText(allowed.category || nextCategories[0] || 'Perfumería', 120);
+        const sizeMlVal = parseSizeMl(allowed.size, allowed.sizeMl);
+        const sizeLabel =
+          (allowed.size ? sanitizePlainText(String(allowed.size), 60) : '') ||
+          (sizeMlVal ? `${sizeMlVal} ml` : undefined);
+        const gallery = Array.from(
+          new Set(
+            (Array.isArray(allowed.galleryImages) ? allowed.galleryImages : [])
+              .filter((u: any) => typeof u === 'string' && u.trim())
+              .map((u: string) => u.trim())
+          )
+        ).slice(0, 12);
+
         const productDoc: Product = {
           id,
           code,
           name,
           brand: sanitizePlainText(allowed.brand || 'SIRO', 120),
-          description: sanitizePlainText(allowed.description || '', 2000),
-          category: sanitizePlainText(allowed.category || 'Perfumería', 120),
+          description: sanitizePlainText(allowed.description || '', 2500),
+          category: primaryCategory,
+          categories: nextCategories,
           subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
-          collection: allowed.collection ? sanitizePlainText(allowed.collection, 120) : undefined,
+          collection: colSync.collectionNames[0] || '',
+          collections: colSync.collectionNames,
           gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
+          concentration: allowed.concentration ? sanitizePlainText(String(allowed.concentration), 80) : undefined,
           olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
-          topNotes: allowed.topNotes ? sanitizePlainText(allowed.topNotes, 300) : undefined,
-          heartNotes: allowed.heartNotes ? sanitizePlainText(allowed.heartNotes, 300) : undefined,
-          baseNotes: allowed.baseNotes ? sanitizePlainText(allowed.baseNotes, 300) : undefined,
-          size: allowed.size ? sanitizePlainText(allowed.size, 60) : undefined,
-          mainImage: typeof allowed.mainImage === 'string' ? allowed.mainImage : undefined,
-          galleryImages: Array.isArray(allowed.galleryImages)
-            ? allowed.galleryImages.filter((u: any) => typeof u === 'string').slice(0, 12)
-            : [],
+          topNotes: allowed.topNotes ? sanitizePlainText(allowed.topNotes, 400) : undefined,
+          heartNotes: allowed.heartNotes ? sanitizePlainText(allowed.heartNotes, 400) : undefined,
+          baseNotes: allowed.baseNotes ? sanitizePlainText(allowed.baseNotes, 400) : undefined,
+          mainAccords: sanitizeStringList(allowed.mainAccords, 16, 60),
+          recommendedSeason: sanitizeStringList(allowed.recommendedSeason, 10, 60),
+          usageOccasion: sanitizeStringList(allowed.usageOccasion, 12, 60),
+          tags: sanitizeStringList(allowed.tags, 20, 50),
+          size: sizeLabel,
+          mainImage: typeof allowed.mainImage === 'string' && allowed.mainImage.trim() ? allowed.mainImage.trim() : undefined,
+          galleryImages: gallery,
           productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(String(allowed.productStatus))
             ? (allowed.productStatus as Product['productStatus'])
             : stock <= 0
@@ -460,7 +610,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             : allowed.productStatus === 'archivado'
             ? 'archivado'
             : 'publicado',
-          sizeMl: parseSizeMl(allowed.size, allowed.sizeMl),
+          sizeMl: sizeMlVal,
           customAttributes:
             allowed.customAttributes && typeof allowed.customAttributes === 'object'
               ? allowed.customAttributes
@@ -479,6 +629,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         };
 
         await deps.setDocResilient('productos', id, productDoc, false);
+        if (colSync.changed) {
+          emitRealtime('collections', 'updated', id, req.user?.email, name);
+        }
 
         if (stock > 0) {
           const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
@@ -542,6 +695,63 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             ? 'activo'
             : existing.productStatus || 'activo');
 
+        const nowIso = new Date().toISOString();
+        const hasCollectionUpdate =
+          cleanBody.collectionIds !== undefined ||
+          allowed.collections !== undefined ||
+          allowed.collection !== undefined;
+        let syncedCollectionIds: string[] = [];
+        let syncedCollectionNames: string[] = [];
+        let colsChanged = false;
+        if (hasCollectionUpdate) {
+          const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+          const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso);
+          syncedCollectionIds = colSync.collectionIds;
+          syncedCollectionNames = colSync.collectionNames;
+          colsChanged = colSync.changed;
+        } else {
+          syncedCollectionNames = Array.isArray(existing.collections)
+            ? existing.collections
+            : existing.collection
+            ? [existing.collection]
+            : [];
+        }
+
+        const nextSizeMl =
+          allowed.sizeMl !== undefined || allowed.size !== undefined
+            ? parseSizeMl(
+                typeof allowed.size === 'string' ? allowed.size : existing.size,
+                allowed.sizeMl !== undefined ? allowed.sizeMl : existing.sizeMl
+              )
+            : existing.sizeMl;
+        const nextSizeLabel =
+          allowed.size !== undefined
+            ? sanitizePlainText(String(allowed.size || ''), 60)
+            : nextSizeMl
+            ? `${nextSizeMl} ml`
+            : existing.size;
+
+        const nextCategories =
+          allowed.categories !== undefined || allowed.category !== undefined
+            ? sanitizeStringList(
+                [
+                  allowed.category ?? existing.category,
+                  ...(Array.isArray(allowed.categories) ? allowed.categories : existing.categories || []),
+                ],
+                12,
+                80
+              )
+            : sanitizeStringList(
+                [existing.category, ...(existing.categories || [])],
+                12,
+                80
+              );
+        const primaryCategory =
+          (allowed.category ? sanitizePlainText(String(allowed.category), 120) : '') ||
+          nextCategories[0] ||
+          existing.category ||
+          'Perfumería';
+
         const updated: Product = {
           ...existing,
           ...allowed,
@@ -550,6 +760,32 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           price: allowed.price !== undefined ? Math.max(0, Number(allowed.price)) : Number(existing.price),
           cost: allowed.cost !== undefined ? Math.max(0, Number(allowed.cost)) : Number(existing.cost),
           minStock: allowed.minStock !== undefined ? Math.max(0, Number(allowed.minStock)) : Number(existing.minStock),
+          size: nextSizeLabel,
+          sizeMl: nextSizeMl,
+          concentration:
+            allowed.concentration !== undefined
+              ? sanitizePlainText(String(allowed.concentration), 80)
+              : existing.concentration,
+          mainAccords:
+            allowed.mainAccords !== undefined
+              ? sanitizeStringList(allowed.mainAccords, 16, 60)
+              : existing.mainAccords || [],
+          recommendedSeason:
+            allowed.recommendedSeason !== undefined
+              ? sanitizeStringList(allowed.recommendedSeason, 10, 60)
+              : existing.recommendedSeason || [],
+          usageOccasion:
+            allowed.usageOccasion !== undefined
+              ? sanitizeStringList(allowed.usageOccasion, 12, 60)
+              : existing.usageOccasion || [],
+          tags:
+            allowed.tags !== undefined
+              ? sanitizeStringList(allowed.tags, 20, 50)
+              : existing.tags || [],
+          category: primaryCategory,
+          categories: nextCategories,
+          collection: hasCollectionUpdate ? syncedCollectionNames[0] || '' : existing.collection,
+          collections: hasCollectionUpdate ? syncedCollectionNames : existing.collections,
           productStatus: nextStatus,
           catalogStatus:
             allowed.catalogStatus && ['borrador', 'publicado', 'archivado'].includes(String(allowed.catalogStatus))
@@ -559,7 +795,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               : nextStatus === 'archivado'
               ? 'archivado'
               : existing.catalogStatus || 'publicado',
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
 
         await deps.setDocResilient('productos', id, updated, false);
@@ -573,7 +809,13 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           detalle: { name: updated.name, price: updated.price, stock: updated.stock },
         });
         emitRealtime('products', 'updated', id, req.user?.email, updated.name);
-        res.json(updated);
+        if (colsChanged) {
+          emitRealtime('collections', 'updated', id, req.user?.email, updated.name);
+        }
+        res.json({
+          ...updated,
+          ...(hasCollectionUpdate ? { collectionIds: syncedCollectionIds } : {}),
+        });
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando producto') });
       }

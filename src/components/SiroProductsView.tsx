@@ -1,8 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowLeft,
+  ArrowRight,
+  Check,
   Copy,
+  Droplets,
   Edit3,
+  FileText,
+  FolderKanban,
   History,
   ImagePlus,
   Package,
@@ -10,6 +16,7 @@ import {
   Search,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -22,10 +29,47 @@ import type {
 import { siroApiFetch, uploadSiroImageFile } from '../lib/siroApi';
 import { useSiroRealtime } from '../hooks/useSiroRealtime';
 import { useUserPermissions } from '../hooks/useUserPermissions';
+import {
+  CATALOG_STATUS_META,
+  buildCatalogSuggestions,
+  normalizeCatalogStatus,
+  parseCsvNotes,
+  parseSizeMlFromProduct,
+  type SiroCatalogStatus,
+} from '../lib/siroCatalogDefaults';
+
+type CatalogProduct = Product & { collectionIds?: string[] };
+type ModalTab = 'general' | 'olfativa' | 'imagenes' | 'catalogo';
 
 interface SiroProductsViewProps {
   products: Product[];
   onRefreshProducts: () => void;
+}
+
+function appendUniqueTag(list: string[], value: string): string[] {
+  const clean = value.trim();
+  if (!clean) return list;
+  const exists = list.some((x) => x.trim().toLowerCase() === clean.toLowerCase());
+  return exists ? list : [...list, clean];
+}
+
+function appendCsvToken(current: string, token: string): string {
+  const clean = token.trim();
+  if (!clean) return current;
+  const parts = parseCsvNotes(current);
+  if (parts.some((p) => p.toLowerCase() === clean.toLowerCase())) return current;
+  return [...parts, clean].join(', ');
+}
+
+function toggleCsvToken(current: string, token: string): string {
+  const clean = token.trim();
+  if (!clean) return current;
+  const parts = parseCsvNotes(current);
+  const exists = parts.some((p) => p.toLowerCase() === clean.toLowerCase());
+  if (exists) {
+    return parts.filter((p) => p.toLowerCase() !== clean.toLowerCase()).join(', ');
+  }
+  return [...parts, clean].join(', ');
 }
 
 export default function SiroProductsView({ products, onRefreshProducts }: SiroProductsViewProps) {
@@ -34,7 +78,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   const canEdit = can('productos.editar') || can('inventario.crear');
   const canDelete = can('productos.eliminar') || can('inventario.crear');
 
-  const [serverProducts, setServerProducts] = useState<Product[]>([]);
+  const [serverProducts, setServerProducts] = useState<CatalogProduct[]>([]);
   const [attributes, setAttributes] = useState<SiroAttribute[]>([]);
   const [categories, setCategories] = useState<SiroCategory[]>([]);
   const [collections, setCollections] = useState<SiroCollection[]>([]);
@@ -50,23 +94,35 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
 
   // Create/Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<Product | null>(null);
+  const [modalTab, setModalTab] = useState<ModalTab>('general');
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<CatalogProduct | null>(null);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Inline chip inputs inside modal
+  const [newAccord, setNewAccord] = useState('');
+  const [newSeason, setNewSeason] = useState('');
+  const [newOccasion, setNewOccasion] = useState('');
+  const [newTag, setNewTag] = useState('');
+  const [newCategory, setNewCategory] = useState('');
+  const [newImageUrl, setNewImageUrl] = useState('');
+  const fileReplaceRef = useRef<HTMLInputElement | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<'main' | string | null>(null);
+
   // History drawer
-  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [historyProduct, setHistoryProduct] = useState<CatalogProduct | null>(null);
   const [historyMovements, setHistoryMovements] = useState<InventoryMovement[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   // Quick price/stock modal
-  const [quickTarget, setQuickTarget] = useState<Product | null>(null);
+  const [quickTarget, setQuickTarget] = useState<CatalogProduct | null>(null);
   const [quickPrice, setQuickPrice] = useState('');
   const [quickCost, setQuickCost] = useState('');
   const [quickStock, setQuickStock] = useState('');
 
   // Delete confirm
-  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CatalogProduct | null>(null);
 
   const [form, setForm] = useState({
     code: '',
@@ -78,17 +134,27 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     stock: 0,
     minStock: 5,
     category: 'Perfumería',
+    categories: ['Perfumería'] as string[],
     collection: '',
+    collectionIds: [] as string[],
+    customCollections: [] as string[],
     gender: 'Unisex',
+    concentration: '',
     olfactoryFamily: '',
     topNotes: '',
     heartNotes: '',
     baseNotes: '',
+    mainAccords: [] as string[],
+    recommendedSeason: [] as string[],
+    usageOccasion: [] as string[],
+    tags: [] as string[],
+    sizeMl: '100',
     size: '100 ml',
     bodega: 'Bodega Principal',
     mainImage: '',
     galleryImages: [] as string[],
     productStatus: 'activo' as NonNullable<Product['productStatus']>,
+    catalogStatus: 'publicado' as SiroCatalogStatus,
     customAttributes: {} as Record<string, any>,
   });
 
@@ -96,7 +162,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     setLoading(true);
     try {
       const [prodRes, attrRes, catRes, colRes] = await Promise.all([
-        siroApiFetch<{ products: Product[] }>('/api/siro/products?includeArchived=true'),
+        siroApiFetch<{ products: CatalogProduct[] }>('/api/siro/products?includeArchived=true'),
         siroApiFetch<{ attributes: SiroAttribute[] }>('/api/siro/attributes'),
         siroApiFetch<{ categories: SiroCategory[] }>('/api/siro/categories'),
         siroApiFetch<{ collections: SiroCollection[] }>('/api/siro/collections'),
@@ -106,7 +172,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
       setCategories(Array.isArray(catRes?.categories) ? catRes.categories.filter((c) => c.isActive) : []);
       setCollections(Array.isArray(colRes?.collections) ? colRes.collections : []);
     } catch {
-      setServerProducts(products);
+      setServerProducts(products as CatalogProduct[]);
     } finally {
       setLoading(false);
     }
@@ -120,7 +186,12 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     void loadCatalog();
   });
 
-  const displayProducts = serverProducts.length > 0 ? serverProducts : products;
+  const displayProducts: CatalogProduct[] = serverProducts.length > 0 ? serverProducts : (products as CatalogProduct[]);
+
+  const suggestions = useMemo(
+    () => buildCatalogSuggestions(displayProducts, categories),
+    [displayProducts, categories]
+  );
 
   const brands = useMemo(
     () => Array.from(new Set(displayProducts.map((p) => p.brand).filter(Boolean) as string[])).sort(),
@@ -128,11 +199,42 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   );
 
   const categoryOptions = useMemo(() => {
-    const names = new Set<string>(['Perfumería', 'Perfumería Árabe', 'Diseñador', 'Nicho', 'Decants']);
+    const names = new Set<string>(suggestions.categories);
     categories.forEach((c) => names.add(c.name));
-    displayProducts.forEach((p) => { if (p.category) names.add(p.category); });
+    displayProducts.forEach((p) => {
+      if (p.category) names.add(p.category);
+      if (Array.isArray(p.categories)) p.categories.forEach((c) => c && names.add(c));
+    });
     return Array.from(names).sort();
-  }, [categories, displayProducts]);
+  }, [suggestions.categories, categories, displayProducts]);
+
+  const collectionById = useMemo(() => {
+    const map = new Map<string, SiroCollection>();
+    collections.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [collections]);
+
+  const getProductCollectionNames = useCallback(
+    (p: CatalogProduct): string[] => {
+      const names: string[] = [];
+      const add = (n?: string) => {
+        const clean = String(n || '').trim();
+        if (clean && !names.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+          names.push(clean);
+        }
+      };
+      if (p.collection) add(p.collection);
+      if (Array.isArray(p.collections)) p.collections.forEach((c) => add(c));
+      if (Array.isArray(p.collectionIds)) {
+        p.collectionIds.forEach((id) => {
+          const found = collectionById.get(id);
+          if (found) add(found.name);
+        });
+      }
+      return names;
+    },
+    [collectionById]
+  );
 
   const filteredProducts = useMemo(() => {
     const query = q.trim().toLowerCase();
@@ -144,17 +246,52 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
         return false;
       }
       if (brandFilter && (p.brand || '') !== brandFilter) return false;
-      if (categoryFilter && (p.category || '') !== categoryFilter) return false;
-      if (collectionFilter && (p.collection || '') !== collectionFilter) return false;
+      if (categoryFilter) {
+        const pCats = Array.isArray(p.categories) ? p.categories : [];
+        if ((p.category || '') !== categoryFilter && !pCats.includes(categoryFilter)) return false;
+      }
+      if (collectionFilter) {
+        const colNames = getProductCollectionNames(p);
+        if (!colNames.some((n) => n.toLowerCase() === collectionFilter.toLowerCase())) return false;
+      }
       if (!query) return true;
-      return [p.name, p.code, p.brand, p.olfactoryFamily, p.topNotes, p.heartNotes, p.baseNotes, p.collection]
+      const haystack = [
+        p.name,
+        p.code,
+        p.brand,
+        p.category,
+        ...(Array.isArray(p.categories) ? p.categories : []),
+        p.concentration,
+        p.olfactoryFamily,
+        p.topNotes,
+        p.heartNotes,
+        p.baseNotes,
+        ...(Array.isArray(p.mainAccords) ? p.mainAccords : []),
+        ...(Array.isArray(p.tags) ? p.tags : []),
+        ...getProductCollectionNames(p),
+      ];
+      return haystack
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(query));
     });
-  }, [displayProducts, q, brandFilter, categoryFilter, collectionFilter, statusFilter]);
+  }, [displayProducts, q, brandFilter, categoryFilter, collectionFilter, statusFilter, getProductCollectionNames]);
+
+  const resetInlineInputs = () => {
+    setNewAccord('');
+    setNewSeason('');
+    setNewOccasion('');
+    setNewTag('');
+    setNewCategory('');
+    setNewImageUrl('');
+    setReplaceTarget(null);
+    setModalError(null);
+  };
 
   const openCreateModal = () => {
     setEditing(null);
+    setModalTab('general');
+    resetInlineInputs();
+    const defaultCat = categoryOptions[0] || 'Perfumería';
     setForm({
       code: '',
       name: '',
@@ -164,25 +301,69 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
       price: 0,
       stock: 0,
       minStock: 5,
-      category: categoryOptions[0] || 'Perfumería',
+      category: defaultCat,
+      categories: [defaultCat],
       collection: '',
+      collectionIds: [],
+      customCollections: [],
       gender: 'Unisex',
+      concentration: '',
       olfactoryFamily: '',
       topNotes: '',
       heartNotes: '',
       baseNotes: '',
+      mainAccords: [],
+      recommendedSeason: [],
+      usageOccasion: [],
+      tags: [],
+      sizeMl: '100',
       size: '100 ml',
       bodega: 'Bodega Principal',
       mainImage: '',
       galleryImages: [],
       productStatus: 'activo',
+      catalogStatus: 'publicado',
       customAttributes: {},
     });
     setModalOpen(true);
   };
 
-  const openEditModal = (p: Product) => {
+  const openEditModal = (p: CatalogProduct) => {
     setEditing(p);
+    setModalTab('general');
+    resetInlineInputs();
+
+    const colIdSet = new Set<string>(Array.isArray(p.collectionIds) ? p.collectionIds.filter(Boolean) : []);
+    const customCols: string[] = [];
+    const candidateNames: string[] = [];
+    if (p.collection) candidateNames.push(p.collection);
+    if (Array.isArray(p.collections)) candidateNames.push(...p.collections);
+
+    for (const raw of candidateNames) {
+      const clean = String(raw || '').trim();
+      if (!clean) continue;
+      const byNameOrId = collections.find(
+        (c) => c.id === clean || c.name.trim().toLowerCase() === clean.toLowerCase()
+      );
+      if (byNameOrId) {
+        colIdSet.add(byNameOrId.id);
+      } else if (!customCols.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+        customCols.push(clean);
+      }
+    }
+
+    const primaryCat = String(p.category || '').trim() || (Array.isArray(p.categories) ? p.categories[0] : '') || 'Perfumería';
+    const mergedCats = Array.from(
+      new Set([primaryCat, ...(Array.isArray(p.categories) ? p.categories : [])].map((c) => String(c || '').trim()).filter(Boolean))
+    );
+
+    const mlStr = parseSizeMlFromProduct(p);
+    const sizeText = String(p.size || '').trim() || (mlStr ? `${mlStr} ml` : '100 ml');
+    const cleanMain = String(p.mainImage || '').trim();
+    const cleanGallery = Array.isArray(p.galleryImages)
+      ? Array.from(new Set(p.galleryImages.map((u) => String(u || '').trim()).filter((u) => u && u !== cleanMain)))
+      : [];
+
     setForm({
       code: p.code || '',
       name: p.name || '',
@@ -192,18 +373,28 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
       price: Number(p.price || 0),
       stock: Number(p.stock || 0),
       minStock: Number(p.minStock || 5),
-      category: p.category || 'Perfumería',
+      category: primaryCat,
+      categories: mergedCats,
       collection: p.collection || '',
+      collectionIds: Array.from(colIdSet),
+      customCollections: customCols,
       gender: p.gender || 'Unisex',
+      concentration: p.concentration || '',
       olfactoryFamily: p.olfactoryFamily || '',
       topNotes: p.topNotes || '',
       heartNotes: p.heartNotes || '',
       baseNotes: p.baseNotes || '',
-      size: p.size || '100 ml',
+      mainAccords: Array.isArray(p.mainAccords) ? [...p.mainAccords] : [],
+      recommendedSeason: Array.isArray(p.recommendedSeason) ? [...p.recommendedSeason] : [],
+      usageOccasion: Array.isArray(p.usageOccasion) ? [...p.usageOccasion] : [],
+      tags: Array.isArray(p.tags) ? [...p.tags] : [],
+      sizeMl: mlStr,
+      size: sizeText,
       bodega: p.bodega || 'Bodega Principal',
-      mainImage: p.mainImage || '',
-      galleryImages: Array.isArray(p.galleryImages) ? [...p.galleryImages] : [],
+      mainImage: cleanMain,
+      galleryImages: cleanGallery,
       productStatus: p.productStatus || 'activo',
+      catalogStatus: normalizeCatalogStatus(p),
       customAttributes: p.customAttributes && typeof p.customAttributes === 'object' ? { ...p.customAttributes } : {},
     });
     setModalOpen(true);
@@ -211,8 +402,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
 
   const handleUploadImages = async (e: React.ChangeEvent<HTMLInputElement>, asMain: boolean) => {
     const files = Array.from(e.target.files || []) as File[];
+    e.target.value = '';
     if (files.length === 0) return;
     setUploadingImg(true);
+    setModalError(null);
     try {
       const urls: string[] = [];
       for (const file of files) {
@@ -221,50 +414,207 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
       }
       setForm((prev) => {
         if (asMain && urls[0]) {
+          const previousMain = prev.mainImage && prev.mainImage !== urls[0] ? [prev.mainImage] : [];
           const rest = urls.slice(1);
           return {
             ...prev,
             mainImage: urls[0],
-            galleryImages: Array.from(new Set([...prev.galleryImages, ...rest])).slice(0, 12),
+            galleryImages: Array.from(new Set([...previousMain, ...prev.galleryImages, ...rest]))
+              .filter((u) => u && u !== urls[0])
+              .slice(0, 12),
           };
         }
-        const merged = Array.from(new Set([...prev.galleryImages, ...urls])).slice(0, 12);
+        if (!prev.mainImage && urls[0]) {
+          const rest = urls.slice(1);
+          return {
+            ...prev,
+            mainImage: urls[0],
+            galleryImages: Array.from(new Set([...prev.galleryImages, ...rest]))
+              .filter((u) => u && u !== urls[0])
+              .slice(0, 12),
+          };
+        }
         return {
           ...prev,
-          mainImage: prev.mainImage || merged[0] || '',
-          galleryImages: merged,
+          galleryImages: Array.from(new Set([...prev.galleryImages, ...urls]))
+            .filter((u) => u && u !== prev.mainImage)
+            .slice(0, 12),
         };
       });
     } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Error subiendo imagen.' });
+      setModalError(err?.message || 'Error subiendo imagen (solo PNG o JPG/JPEG, máx. 2 MB).');
     } finally {
       setUploadingImg(false);
     }
   };
 
+  const triggerReplaceImage = (target: 'main' | string) => {
+    setReplaceTarget(target);
+    fileReplaceRef.current?.click();
+  };
+
+  const handleReplaceImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = replaceTarget;
+    setReplaceTarget(null);
+    if (!file || !target) return;
+    setUploadingImg(true);
+    setModalError(null);
+    try {
+      const url = await uploadSiroImageFile(file);
+      setForm((prev) => {
+        if (target === 'main') {
+          return {
+            ...prev,
+            mainImage: url,
+            galleryImages: prev.galleryImages.filter((u) => u && u !== url),
+          };
+        }
+        return {
+          ...prev,
+          galleryImages: Array.from(
+            new Set(prev.galleryImages.map((u) => (u === target ? url : u)).filter((u) => u && u !== prev.mainImage))
+          ),
+        };
+      });
+    } catch (err: any) {
+      setModalError(err?.message || 'Error reemplazando imagen.');
+    } finally {
+      setUploadingImg(false);
+    }
+  };
+
+  const addImageByUrl = () => {
+    const url = newImageUrl.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url) && !url.startsWith('/') && !url.startsWith('data:image/')) {
+      setModalError('Ingresa una URL válida que empiece con https://, http:// o /api/...');
+      return;
+    }
+    setModalError(null);
+    setForm((prev) => {
+      if (!prev.mainImage) {
+        return { ...prev, mainImage: url, galleryImages: prev.galleryImages.filter((u) => u !== url) };
+      }
+      if (prev.mainImage === url || prev.galleryImages.includes(url)) return prev;
+      return { ...prev, galleryImages: [...prev.galleryImages, url].slice(0, 12) };
+    });
+    setNewImageUrl('');
+  };
+
+  const promoteToMainImage = (url: string) => {
+    setForm((prev) => {
+      const oldMain = prev.mainImage && prev.mainImage !== url ? [prev.mainImage] : [];
+      const others = prev.galleryImages.filter((u) => u && u !== url && u !== prev.mainImage);
+      return {
+        ...prev,
+        mainImage: url,
+        galleryImages: [...oldMain, ...others],
+      };
+    });
+  };
+
+  const moveGalleryImage = (index: number, delta: -1 | 1) => {
+    setForm((prev) => {
+      const list = prev.galleryImages.filter((u) => u && u !== prev.mainImage);
+      const nextIndex = index + delta;
+      if (nextIndex < 0 || nextIndex >= list.length) return prev;
+      const copy = [...list];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, item);
+      return { ...prev, galleryImages: copy };
+    });
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form.name.trim()) {
+      setModalTab('general');
+      setModalError('El nombre del perfume es obligatorio.');
+      return;
+    }
     setSaving(true);
+    setModalError(null);
     setBanner(null);
     try {
+      const resolvedColNames: string[] = [];
+      for (const id of form.collectionIds) {
+        const col = collectionById.get(id);
+        if (col && !resolvedColNames.some((x) => x.toLowerCase() === col.name.toLowerCase())) {
+          resolvedColNames.push(col.name);
+        }
+      }
+      for (const raw of form.customCollections) {
+        const clean = raw.trim();
+        if (clean && !resolvedColNames.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+          resolvedColNames.push(clean);
+        }
+      }
+
+      const primaryCat = form.category.trim() || form.categories[0] || 'Perfumería';
+      const mergedCategories = Array.from(
+        new Set([primaryCat, ...form.categories].map((c) => c.trim()).filter(Boolean))
+      );
+      const cleanMain = form.mainImage.trim();
+      const cleanGallery = Array.from(
+        new Set(form.galleryImages.map((u) => u.trim()).filter((u) => u && u !== cleanMain))
+      );
+      const mlNum = Number(form.sizeMl) > 0 ? Math.round(Number(form.sizeMl)) : null;
+      const cleanSize = form.size.trim() || (mlNum ? `${mlNum} ml` : '');
+
+      const payload = {
+        code: form.code.trim(),
+        name: form.name.trim(),
+        brand: form.brand.trim() || 'SIRO',
+        description: form.description,
+        cost: Number(form.cost || 0),
+        price: Number(form.price || 0),
+        stock: Number(form.stock || 0),
+        minStock: Number(form.minStock ?? 5),
+        bodega: form.bodega.trim() || 'Bodega Principal',
+        gender: form.gender || 'Unisex',
+        concentration: form.concentration.trim(),
+        sizeMl: mlNum,
+        size: cleanSize,
+        olfactoryFamily: form.olfactoryFamily.trim(),
+        topNotes: form.topNotes.trim(),
+        heartNotes: form.heartNotes.trim(),
+        baseNotes: form.baseNotes.trim(),
+        mainAccords: form.mainAccords,
+        recommendedSeason: form.recommendedSeason,
+        usageOccasion: form.usageOccasion,
+        category: primaryCat,
+        categories: mergedCategories,
+        collection: resolvedColNames[0] || '',
+        collections: resolvedColNames,
+        collectionIds: form.collectionIds,
+        tags: form.tags,
+        mainImage: cleanMain,
+        galleryImages: cleanGallery,
+        productStatus: form.productStatus,
+        catalogStatus: form.catalogStatus,
+        customAttributes: form.customAttributes,
+      };
+
       if (editing) {
         await siroApiFetch(`/api/siro/products/${editing.id}`, {
           method: 'PUT',
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
-        setBanner({ type: 'ok', text: `Producto "${form.name}" actualizado.` });
+        setBanner({ type: 'ok', text: `Producto "${payload.name}" y su ficha unificada actualizados.` });
       } else {
         await siroApiFetch('/api/siro/products', {
           method: 'POST',
-          body: JSON.stringify(form),
+          body: JSON.stringify(payload),
         });
-        setBanner({ type: 'ok', text: `Producto "${form.name}" registrado.` });
+        setBanner({ type: 'ok', text: `Producto "${payload.name}" registrado con su ficha completa.` });
       }
       setModalOpen(false);
       await loadCatalog();
       onRefreshProducts();
     } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Error guardando producto.' });
+      setModalError(err?.message || 'Error guardando producto.');
     } finally {
       setSaving(false);
     }
@@ -489,7 +839,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
             Gestión de Perfumes y Productos
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Notas olfativas, colecciones, galería de imágenes, precios, existencias y atributos dinámicos.
+            Ficha unificada: datos ERP, pirámide y acordes olfativos, galería, categorías, colecciones, etiquetas y atributos dinámicos.
           </p>
         </div>
         {canCreate && (
@@ -605,6 +955,12 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                 {filteredProducts.map((p) => {
                   const stockNum = Number(p.stock || 0);
                   const st = p.productStatus || (stockNum <= 0 ? 'agotado' : 'activo');
+                  const catStatus = normalizeCatalogStatus(p);
+                  const catMeta = CATALOG_STATUS_META[catStatus];
+                  const colNames = getProductCollectionNames(p);
+                  const catList = Array.from(
+                    new Set([p.category, ...(Array.isArray(p.categories) ? p.categories : [])].filter(Boolean) as string[])
+                  );
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4">
@@ -625,9 +981,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                             <div className="font-semibold text-slate-950 truncate max-w-[220px]">
                               {p.name}
                             </div>
-                            <div className="text-[11px] text-slate-500 font-mono">
+                            <div className="text-[11px] text-slate-500 font-mono truncate max-w-[240px]">
                               {p.code}
                               {p.size ? ` · ${p.size}` : ''}
+                              {p.concentration ? ` · ${p.concentration}` : ''}
                               {p.gender ? ` · ${p.gender}` : ''}
                             </div>
                           </div>
@@ -635,9 +992,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                       </td>
                       <td className="py-2.5 px-3 text-slate-700">
                         <div className="font-medium">{p.brand || 'SIRO'}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {p.category}
-                          {p.collection ? ` · ${p.collection}` : ''}
+                        <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                          {catList[0] || '—'}
+                          {catList.length > 1 ? ` +${catList.length - 1}` : ''}
+                          {colNames.length > 0 ? ` · ${colNames[0]}${colNames.length > 1 ? ` +${colNames.length - 1}` : ''}` : ''}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-slate-600 max-w-[220px]">
@@ -672,7 +1030,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                         </button>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
+                        <div
                           className={
                             st === 'activo'
                               ? 'text-emerald-700 font-semibold'
@@ -690,7 +1048,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                             : st === 'archivado'
                             ? 'Archivado'
                             : 'Borrador'}
-                        </span>
+                        </div>
+                        <div className={`text-[10px] ${catMeta.textClass}`}>
+                          Web: {catMeta.label}
+                        </div>
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -753,316 +1114,1012 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
         )}
       </div>
 
-      {/* Create / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={handleSaveProduct}
-            className="bg-white border border-slate-200 rounded-2xl w-full max-w-3xl p-5 space-y-4 my-auto max-h-[92dvh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-950">
-                {editing ? `Editar Perfume · ${editing.code}` : 'Registrar Nuevo Perfume'}
-              </h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="cursor-pointer">
-                <X size={16} />
-              </button>
-            </div>
+      {/* Create / Edit Unified Modal */}
+      {modalOpen && (() => {
+        const secondaryGallery = form.galleryImages.filter((u) => u && u !== form.mainImage);
+        const totalImages = (form.mainImage ? 1 : 0) + secondaryGallery.length;
+        const totalOrgCount = form.categories.length + form.collectionIds.length + form.customCollections.length + form.tags.length;
+        const tabs: Array<{ id: ModalTab; label: string; icon: React.ReactNode; count?: number }> = [
+          { id: 'general', label: 'Info General y ERP', icon: <FileText size={13} /> },
+          { id: 'olfativa', label: 'Info Olfativa', icon: <Droplets size={13} /> },
+          { id: 'imagenes', label: 'Imágenes', icon: <ImagePlus size={13} />, count: totalImages || undefined },
+          { id: 'catalogo', label: 'Catálogo y Atributos', icon: <FolderKanban size={13} />, count: totalOrgCount || undefined },
+        ];
+        const statusMeta = CATALOG_STATUS_META[form.catalogStatus];
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Nombre del perfume *</label>
-                <input
-                  type="text"
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                  placeholder="Ej. Lattafa Khamrah Qahwa EDP 100ml"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">SKU / Código</label>
-                <input
-                  type="text"
-                  value={form.code}
-                  onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
-                  placeholder="Automático si se omite"
-                  className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
-                />
-              </div>
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSaveProduct}
+              className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl my-auto max-h-[92dvh] flex flex-col overflow-hidden"
+            >
+              {/* Hidden file input for replacing any single image */}
+              <input
+                ref={fileReplaceRef}
+                type="file"
+                accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+                className="hidden"
+                onChange={(e) => void handleReplaceImageFile(e)}
+              />
 
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Marca</label>
-                <input
-                  type="text"
-                  value={form.brand}
-                  onChange={(e) => setForm((f) => ({ ...f, brand: e.target.value }))}
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Categoría</label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
-                >
-                  {categoryOptions.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Colección</label>
-                <select
-                  value={form.collection}
-                  onChange={(e) => setForm((f) => ({ ...f, collection: e.target.value }))}
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
-                >
-                  <option value="">Sin colección</option>
-                  {collections.map((c) => (
-                    <option key={c.id} value={c.name}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Género</label>
-                <select
-                  value={form.gender}
-                  onChange={(e) => setForm((f) => ({ ...f, gender: e.target.value }))}
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
-                >
-                  <option value="Unisex">Unisex</option>
-                  <option value="Masculino">Masculino</option>
-                  <option value="Femenino">Femenino</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Familia olfativa</label>
-                <input
-                  type="text"
-                  value={form.olfactoryFamily}
-                  onChange={(e) => setForm((f) => ({ ...f, olfactoryFamily: e.target.value }))}
-                  placeholder="Ej. Oriental Vainilla"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Tamaño / Volumen</label>
-                <input
-                  type="text"
-                  value={form.size}
-                  onChange={(e) => setForm((f) => ({ ...f, size: e.target.value }))}
-                  placeholder="100 ml / 50 ml"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Notas de salida</label>
-                <input
-                  type="text"
-                  value={form.topNotes}
-                  onChange={(e) => setForm((f) => ({ ...f, topNotes: e.target.value }))}
-                  placeholder="Canela, Cardamomo, Jengibre"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Notas de corazón</label>
-                <input
-                  type="text"
-                  value={form.heartNotes}
-                  onChange={(e) => setForm((f) => ({ ...f, heartNotes: e.target.value }))}
-                  placeholder="Praliné, Flores blancas"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Notas de fondo</label>
-                <input
-                  type="text"
-                  value={form.baseNotes}
-                  onChange={(e) => setForm((f) => ({ ...f, baseNotes: e.target.value }))}
-                  placeholder="Café, Vainilla, Benjuí"
-                  className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Precio de compra</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  value={form.cost}
-                  onChange={(e) => setForm((f) => ({ ...f, cost: Number(e.target.value || 0) }))}
-                  className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Precio de venta</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  value={form.price}
-                  onChange={(e) => setForm((f) => ({ ...f, price: Number(e.target.value || 0) }))}
-                  className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+              {/* Header */}
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Stock</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.stock}
-                    onChange={(e) => setForm((f) => ({ ...f, stock: Number(e.target.value || 0) }))}
-                    className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
-                  />
+                  <h3 className="text-sm font-bold text-slate-950">
+                    {editing ? `Editar Perfume · ${editing.code}` : 'Registrar Nuevo Perfume'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Todos los campos del Gestor de Fichas y del ERP unificados en un solo registro.
+                  </p>
                 </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Estado</label>
-                  <select
-                    value={form.productStatus}
-                    onChange={(e) => setForm((f) => ({ ...f, productStatus: e.target.value as any }))}
-                    className="w-full h-9 px-2 border border-slate-200 rounded-xl bg-white"
-                  >
-                    <option value="activo">Activo</option>
-                    <option value="borrador">Borrador</option>
-                    <option value="agotado">Agotado</option>
-                    <option value="archivado">Archivado</option>
-                  </select>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                  title="Cerrar"
+                >
+                  <X size={16} />
+                </button>
               </div>
 
-              <div className="sm:col-span-3">
-                <label className="block font-medium text-slate-700 mb-1">Descripción comercial</label>
-                <textarea
-                  rows={2}
-                  value={form.description}
-                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-                  className="w-full p-2.5 border border-slate-200 rounded-xl"
-                />
+              {/* Tab Navigation */}
+              <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto shrink-0">
+                {tabs.map((tab) => {
+                  const active = modalTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setModalTab(tab.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-lg'
+                          : 'border-transparent text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                      {tab.count !== undefined && (
+                        <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-200/80 text-slate-700">
+                          {tab.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Image Management */}
-              <div className="sm:col-span-3 border-t border-slate-200 pt-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900">Fotografía Principal y Galería</span>
-                  <div className="flex items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer">
-                      <ImagePlus size={14} />
-                      <span>{uploadingImg ? 'Subiendo...' : 'Subir Principal'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-                        className="hidden"
-                        onChange={(e) => void handleUploadImages(e, true)}
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer">
-                      <Plus size={14} />
-                      <span>Agregar a Galería</span>
-                      <input
-                        type="file"
-                        multiple
-                        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-                        className="hidden"
-                        onChange={(e) => void handleUploadImages(e, false)}
-                      />
-                    </label>
+              {/* Body */}
+              <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+                {modalError && (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 font-medium">
+                    <span>{modalError}</span>
+                    <button type="button" onClick={() => setModalError(null)} className="cursor-pointer">
+                      <X size={13} />
+                    </button>
                   </div>
-                </div>
+                )}
 
-                {(form.mainImage || form.galleryImages.length > 0) && (
-                  <div className="flex flex-wrap gap-2.5 pt-1">
-                    {form.mainImage && (
-                      <div className="relative w-20 h-20 rounded-xl border-2 border-emerald-600 overflow-hidden">
-                        <img src={form.mainImage} alt="Principal" className="w-full h-full object-cover" />
+                {/* TAB 1: INFO GENERAL Y ERP */}
+                {modalTab === 'general' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-slate-700 mb-1">Nombre del perfume *</label>
+                      <input
+                        type="text"
+                        required
+                        value={form.name}
+                        onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                        placeholder="Ej. Lattafa Khamrah Qahwa EDP 100ml"
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">SKU / Código</label>
+                      <input
+                        type="text"
+                        value={form.code}
+                        onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
+                        placeholder="Automático si se omite"
+                        className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Marca</label>
+                      <input
+                        type="text"
+                        list="siro-products-brands"
+                        value={form.brand}
+                        onChange={(e) => setForm((f) => ({ ...f, brand: e.target.value }))}
+                        placeholder="SIRO, Lattafa, Dior..."
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                      <datalist id="siro-products-brands">
+                        {suggestions.brands.map((b) => (
+                          <option key={b} value={b} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Género</label>
+                      <select
+                        value={form.gender}
+                        onChange={(e) => setForm((f) => ({ ...f, gender: e.target.value }))}
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                      >
+                        <option value="Unisex">Unisex</option>
+                        <option value="Masculino">Masculino</option>
+                        <option value="Femenino">Femenino</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Concentración</label>
+                      <input
+                        type="text"
+                        list="siro-products-concentrations"
+                        value={form.concentration}
+                        onChange={(e) => setForm((f) => ({ ...f, concentration: e.target.value }))}
+                        placeholder="Ej. Eau de Parfum (EDP)"
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                      <datalist id="siro-products-concentrations">
+                        {suggestions.concentrations.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Tamaño (ml)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={form.sizeMl}
+                        onChange={(e) => {
+                          const ml = e.target.value;
+                          setForm((f) => ({
+                            ...f,
+                            sizeMl: ml,
+                            size: ml.trim() ? `${ml.trim()} ml` : f.size,
+                          }));
+                        }}
+                        placeholder="100"
+                        className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Etiqueta de tamaño</label>
+                      <input
+                        type="text"
+                        value={form.size}
+                        onChange={(e) => setForm((f) => ({ ...f, size: e.target.value }))}
+                        placeholder="100 ml / 50 ml / Set 3x30 ml"
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Bodega</label>
+                      <input
+                        type="text"
+                        value={form.bodega}
+                        onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
+                        placeholder="Bodega Principal"
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3 border-t border-slate-100 pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Precio de compra ($)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={form.cost}
+                          onChange={(e) => setForm((f) => ({ ...f, cost: Number(e.target.value || 0) }))}
+                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Precio de venta ($)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={form.price}
+                          onChange={(e) => setForm((f) => ({ ...f, price: Number(e.target.value || 0) }))}
+                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Stock actual</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.stock}
+                          onChange={(e) => setForm((f) => ({ ...f, stock: Number(e.target.value || 0) }))}
+                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Stock mínimo</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={form.minStock}
+                          onChange={(e) => setForm((f) => ({ ...f, minStock: Number(e.target.value || 0) }))}
+                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Estado ERP (Inventario / Ventas)</label>
+                        <select
+                          value={form.productStatus}
+                          onChange={(e) => setForm((f) => ({ ...f, productStatus: e.target.value as any }))}
+                          className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                        >
+                          <option value="activo">Activo</option>
+                          <option value="borrador">Borrador</option>
+                          <option value="agotado">Agotado</option>
+                          <option value="archivado">Archivado</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Estado en Catálogo Digital</label>
+                        <select
+                          value={form.catalogStatus}
+                          onChange={(e) => setForm((f) => ({ ...f, catalogStatus: e.target.value as SiroCatalogStatus }))}
+                          className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                        >
+                          <option value="publicado">Publicado (visible en web)</option>
+                          <option value="borrador">Borrador (oculto al público)</option>
+                          <option value="archivado">Archivado (retirado de web)</option>
+                        </select>
+                        <p className="text-[11px] text-slate-500 mt-1">{statusMeta.helper}</p>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block font-medium text-slate-700 mb-1">Descripción comercial</label>
+                      <textarea
+                        rows={3}
+                        maxLength={2500}
+                        value={form.description}
+                        onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                        placeholder="Describe el carácter del perfume, duración, proyección e inspiración para la ficha del catálogo..."
+                        className="w-full p-2.5 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: INFO OLFATIVA */}
+                {modalTab === 'olfativa' && (
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      <label className="block font-medium text-slate-700">Familia olfativa</label>
+                      <input
+                        type="text"
+                        list="siro-products-families"
+                        value={form.olfactoryFamily}
+                        onChange={(e) => setForm((f) => ({ ...f, olfactoryFamily: e.target.value }))}
+                        placeholder="Ej. Ámbar / Oriental"
+                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                      <datalist id="siro-products-families">
+                        {suggestions.olfactoryFamilies.map((fam) => (
+                          <option key={fam} value={fam} />
+                        ))}
+                      </datalist>
+                      <div className="flex flex-wrap gap-1.5">
+                        {suggestions.olfactoryFamilies.slice(0, 12).map((fam) => {
+                          const active = form.olfactoryFamily.trim().toLowerCase() === fam.toLowerCase();
+                          return (
+                            <button
+                              key={fam}
+                              type="button"
+                              onClick={() => setForm((f) => ({ ...f, olfactoryFamily: active ? '' : fam }))}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {fam}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 border-t border-slate-100 pt-3">
+                      {([
+                        { field: 'topNotes' as const, label: 'Notas de salida', placeholder: 'Bergamota, Cardamomo, Canela' },
+                        { field: 'heartNotes' as const, label: 'Notas de corazón', placeholder: 'Lavanda, Praliné, Flores blancas' },
+                        { field: 'baseNotes' as const, label: 'Notas de fondo', placeholder: 'Vainilla, Oud, Ámbar, Café' },
+                      ]).map(({ field, label, placeholder }) => {
+                        const selectedNotes = parseCsvNotes(form[field]).map((n) => n.toLowerCase());
+                        return (
+                          <div key={field} className="space-y-2">
+                            <label className="block font-medium text-slate-700">{label}</label>
+                            <input
+                              type="text"
+                              value={form[field]}
+                              onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
+                              placeholder={placeholder}
+                              className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                            />
+                            <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                              {suggestions.notes.slice(0, 18).map((note) => {
+                                const active = selectedNotes.includes(note.toLowerCase());
+                                return (
+                                  <button
+                                    key={note}
+                                    type="button"
+                                    onClick={() =>
+                                      setForm((f) => ({
+                                        ...f,
+                                        [field]: active ? toggleCsvToken(f[field], note) : appendCsvToken(f[field], note),
+                                      }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-md border text-[10px] cursor-pointer ${
+                                      active
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {note}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Acordes Principales */}
+                    <div className="border-t border-slate-100 pt-3 space-y-2">
+                      <label className="block font-medium text-slate-700">Acordes principales</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={newAccord}
+                          onChange={(e) => setNewAccord(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              setForm((f) => ({ ...f, mainAccords: appendUniqueTag(f.mainAccords, newAccord) }));
+                              setNewAccord('');
+                            }
+                          }}
+                          placeholder="Agregar acorde (ej. Especiado Cálido)..."
+                          className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                        />
                         <button
                           type="button"
-                          onClick={() => setForm((f) => ({ ...f, mainImage: '' }))}
-                          className="absolute top-1 right-1 p-0.5 rounded bg-slate-950/75 text-white cursor-pointer"
-                          title="Quitar imagen principal"
+                          onClick={() => {
+                            setForm((f) => ({ ...f, mainAccords: appendUniqueTag(f.mainAccords, newAccord) }));
+                            setNewAccord('');
+                          }}
+                          className="px-3 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 font-medium cursor-pointer"
                         >
-                          <X size={11} />
+                          Agregar
                         </button>
                       </div>
-                    )}
-                    {form.galleryImages
-                      .filter((u) => u !== form.mainImage)
-                      .map((url, idx) => (
-                        <div key={idx} className="relative w-20 h-20 rounded-xl border border-slate-200 overflow-hidden group">
-                          <img src={url} alt={`Galería ${idx + 1}`} className="w-full h-full object-cover" />
+                      <div className="flex flex-wrap gap-1.5">
+                        {Array.from(new Set([...suggestions.mainAccords, ...form.mainAccords])).map((acc) => {
+                          const active = form.mainAccords.some((x) => x.toLowerCase() === acc.toLowerCase());
+                          return (
+                            <button
+                              key={acc}
+                              type="button"
+                              onClick={() =>
+                                setForm((f) => ({
+                                  ...f,
+                                  mainAccords: active
+                                    ? f.mainAccords.filter((x) => x.toLowerCase() !== acc.toLowerCase())
+                                    : appendUniqueTag(f.mainAccords, acc),
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {active && <Check size={11} />}
+                              <span>{acc}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Temporada y Ocasión */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-100 pt-3">
+                      <div className="space-y-2">
+                        <label className="block font-medium text-slate-700">Temporada recomendada</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newSeason}
+                            onChange={(e) => setNewSeason(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                setForm((f) => ({ ...f, recommendedSeason: appendUniqueTag(f.recommendedSeason, newSeason) }));
+                                setNewSeason('');
+                              }
+                            }}
+                            placeholder="Otra temporada..."
+                            className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                          />
                           <button
                             type="button"
-                            onClick={() => setForm((f) => ({ ...f, mainImage: url }))}
-                            className="absolute bottom-1 left-1 p-0.5 rounded bg-slate-950/75 text-white cursor-pointer"
-                            title="Establecer como principal"
+                            onClick={() => {
+                              setForm((f) => ({ ...f, recommendedSeason: appendUniqueTag(f.recommendedSeason, newSeason) }));
+                              setNewSeason('');
+                            }}
+                            className="px-3 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer"
                           >
-                            <Star size={11} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setForm((f) => ({
-                                ...f,
-                                galleryImages: f.galleryImages.filter((g) => g !== url),
-                              }))
-                            }
-                            className="absolute top-1 right-1 p-0.5 rounded bg-slate-950/75 text-white cursor-pointer"
-                            title="Quitar de galería"
-                          >
-                            <X size={11} />
+                            +
                           </button>
                         </div>
-                      ))}
+                        <div className="flex flex-wrap gap-1.5">
+                          {Array.from(new Set([...suggestions.recommendedSeasons, ...form.recommendedSeason])).map((s) => {
+                            const active = form.recommendedSeason.some((x) => x.toLowerCase() === s.toLowerCase());
+                            return (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() =>
+                                  setForm((f) => ({
+                                    ...f,
+                                    recommendedSeason: active
+                                      ? f.recommendedSeason.filter((x) => x.toLowerCase() !== s.toLowerCase())
+                                      : appendUniqueTag(f.recommendedSeason, s),
+                                  }))
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                  active
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                {active && <Check size={11} />}
+                                <span>{s}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="block font-medium text-slate-700">Ocasión de uso</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={newOccasion}
+                            onChange={(e) => setNewOccasion(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                setForm((f) => ({ ...f, usageOccasion: appendUniqueTag(f.usageOccasion, newOccasion) }));
+                                setNewOccasion('');
+                              }
+                            }}
+                            placeholder="Otra ocasión..."
+                            className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForm((f) => ({ ...f, usageOccasion: appendUniqueTag(f.usageOccasion, newOccasion) }));
+                              setNewOccasion('');
+                            }}
+                            className="px-3 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {Array.from(new Set([...suggestions.usageOccasions, ...form.usageOccasion])).map((occ) => {
+                            const active = form.usageOccasion.some((x) => x.toLowerCase() === occ.toLowerCase());
+                            return (
+                              <button
+                                key={occ}
+                                type="button"
+                                onClick={() =>
+                                  setForm((f) => ({
+                                    ...f,
+                                    usageOccasion: active
+                                      ? f.usageOccasion.filter((x) => x.toLowerCase() !== occ.toLowerCase())
+                                      : appendUniqueTag(f.usageOccasion, occ),
+                                  }))
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                  active
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                {active && <Check size={11} />}
+                                <span>{occ}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: IMÁGENES */}
+                {modalTab === 'imagenes' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900">Fotografía Principal y Galería</div>
+                        <p className="text-[11px] text-slate-500">
+                          Solo PNG o JPG/JPEG (máx. 2 MB por imagen) o agrega una URL directa.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer font-medium">
+                          <Upload size={13} />
+                          <span>{uploadingImg ? 'Subiendo...' : 'Subir Principal'}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+                            className="hidden"
+                            onChange={(e) => void handleUploadImages(e, true)}
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer font-medium">
+                          <Plus size={13} />
+                          <span>Agregar a Galería</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+                            className="hidden"
+                            onChange={(e) => void handleUploadImages(e, false)}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newImageUrl}
+                        onChange={(e) => setNewImageUrl(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addImageByUrl();
+                          }
+                        }}
+                        placeholder="https://... o pegar URL de imagen"
+                        className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                      />
+                      <button
+                        type="button"
+                        onClick={addImageByUrl}
+                        className="px-3.5 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 font-medium cursor-pointer"
+                      >
+                        Agregar URL
+                      </button>
+                    </div>
+
+                    {/* Imagen Principal */}
+                    <div className="border border-slate-200 rounded-2xl p-3.5 bg-slate-50/50 space-y-2.5">
+                      <div className="text-[11px] font-semibold text-slate-700">Imagen Principal</div>
+                      {form.mainImage ? (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                          <div className="w-28 h-28 rounded-xl border-2 border-emerald-600 overflow-hidden bg-white shrink-0">
+                            <img
+                              src={form.mainImage}
+                              alt="Imagen principal"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="space-y-2 flex-1 min-w-0">
+                            <div className="text-[11px] font-mono text-slate-500 truncate">{form.mainImage}</div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => triggerReplaceImage('main')}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Upload size={12} />
+                                <span>Reemplazar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setForm((f) => ({ ...f, mainImage: '' }))}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                              >
+                                <Trash2 size={12} />
+                                <span>Quitar</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="py-6 text-center text-slate-500 border border-dashed border-slate-300 rounded-xl bg-white">
+                          Sin imagen principal todavía. Sube una fotografía o agrega una URL.
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Galería Secundaria */}
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-700">
+                        Galería Secundaria ({secondaryGallery.length}/12)
+                      </div>
+                      {secondaryGallery.length === 0 ? (
+                        <div className="py-5 text-center text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                          Sin imágenes adicionales en la galería.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {secondaryGallery.map((url, idx) => (
+                            <div key={`${url}-${idx}`} className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                              <div className="aspect-square bg-slate-100 overflow-hidden">
+                                <img
+                                  src={url}
+                                  alt={`Galería ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="p-1.5 flex items-center justify-between gap-1 border-t border-slate-100">
+                                <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveGalleryImage(idx, -1)}
+                                    className="p-1 rounded hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                    title="Mover a la izquierda"
+                                  >
+                                    <ArrowLeft size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === secondaryGallery.length - 1}
+                                    onClick={() => moveGalleryImage(idx, 1)}
+                                    className="p-1 rounded hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                                    title="Mover a la derecha"
+                                  >
+                                    <ArrowRight size={12} />
+                                  </button>
+                                </div>
+                                <div className="flex items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => promoteToMainImage(url)}
+                                    className="p-1 rounded text-amber-600 hover:bg-amber-50 cursor-pointer"
+                                    title="Establecer como principal"
+                                  >
+                                    <Star size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerReplaceImage(url)}
+                                    className="p-1 rounded text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                    title="Reemplazar imagen"
+                                  >
+                                    <Upload size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setForm((f) => ({
+                                        ...f,
+                                        galleryImages: f.galleryImages.filter((g) => g !== url),
+                                      }))
+                                    }
+                                    className="p-1 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    title="Quitar de galería"
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 4: CATÁLOGO Y ATRIBUTOS */}
+                {modalTab === 'catalogo' && (
+                  <div className="space-y-5">
+                    {/* Categorías */}
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Categoría principal</label>
+                          <select
+                            value={form.category}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              setForm((f) => ({
+                                ...f,
+                                category: next,
+                                categories: appendUniqueTag(f.categories, next),
+                              }));
+                            }}
+                            className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                          >
+                            {Array.from(new Set([...categoryOptions, ...form.categories])).map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Agregar categoría personalizada</label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={newCategory}
+                              onChange={(e) => setNewCategory(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  const clean = newCategory.trim();
+                                  if (!clean) return;
+                                  setForm((f) => ({
+                                    ...f,
+                                    category: f.category || clean,
+                                    categories: appendUniqueTag(f.categories, clean),
+                                  }));
+                                  setNewCategory('');
+                                }
+                              }}
+                              placeholder="Ej. Edición Árabe"
+                              className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const clean = newCategory.trim();
+                                if (!clean) return;
+                                setForm((f) => ({
+                                  ...f,
+                                  category: f.category || clean,
+                                  categories: appendUniqueTag(f.categories, clean),
+                                }));
+                                setNewCategory('');
+                              }}
+                              className="px-3 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {Array.from(new Set([...categoryOptions, ...form.categories])).map((cat) => {
+                          const active = form.categories.some((c) => c.toLowerCase() === cat.toLowerCase());
+                          const isPrimary = form.category.toLowerCase() === cat.toLowerCase();
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                if (isPrimary) return;
+                                setForm((f) => ({
+                                  ...f,
+                                  categories: active
+                                    ? f.categories.filter((c) => c.toLowerCase() !== cat.toLowerCase())
+                                    : appendUniqueTag(f.categories, cat),
+                                }));
+                              }}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                              title={isPrimary ? 'Categoría principal' : 'Activar/quitar categoría'}
+                            >
+                              {active && <Check size={11} />}
+                              <span>{cat}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Colecciones Multi-selección */}
+                    <div className="border-t border-slate-100 pt-3 space-y-2.5">
+                      <div>
+                        <label className="block font-medium text-slate-700">Colecciones del catálogo</label>
+                        <p className="text-[11px] text-slate-500">
+                          Al guardar se sincroniza automáticamente la membresía en el módulo de Colecciones.
+                        </p>
+                      </div>
+                      {collections.length === 0 ? (
+                        <div className="p-3 rounded-xl border border-dashed border-slate-200 text-slate-500">
+                          No hay colecciones creadas todavía.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {collections.map((col) => {
+                            const selected = form.collectionIds.includes(col.id);
+                            return (
+                              <button
+                                key={col.id}
+                                type="button"
+                                onClick={() =>
+                                  setForm((f) => ({
+                                    ...f,
+                                    collectionIds: selected
+                                      ? f.collectionIds.filter((id) => id !== col.id)
+                                      : [...f.collectionIds, col.id],
+                                  }))
+                                }
+                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left cursor-pointer ${
+                                  selected
+                                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span className="font-medium truncate">{col.name}</span>
+                                <span
+                                  className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
+                                    selected ? 'bg-emerald-600 text-white' : 'border border-slate-300'
+                                  }`}
+                                >
+                                  {selected && <Check size={11} />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {form.customCollections.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[11px] text-slate-500">Otras etiquetas de colección:</span>
+                          {form.customCollections.map((name) => (
+                            <span
+                              key={name}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-700"
+                            >
+                              {name}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm((f) => ({
+                                    ...f,
+                                    customCollections: f.customCollections.filter((x) => x !== name),
+                                  }))
+                                }
+                                className="text-slate-500 hover:text-rose-600 cursor-pointer"
+                              >
+                                <X size={11} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Etiquetas de catálogo */}
+                    <div className="border-t border-slate-100 pt-3 space-y-2">
+                      <label className="block font-medium text-slate-700">Etiquetas de catálogo</label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={newTag}
+                          onChange={(e) => setNewTag(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              setForm((f) => ({ ...f, tags: appendUniqueTag(f.tags, newTag) }));
+                              setNewTag('');
+                            }
+                          }}
+                          placeholder="Ej. Best Seller, Regalo, Viral..."
+                          className="flex-1 h-9 px-3 border border-slate-200 rounded-xl"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForm((f) => ({ ...f, tags: appendUniqueTag(f.tags, newTag) }));
+                            setNewTag('');
+                          }}
+                          className="px-3 h-9 border border-slate-200 rounded-xl hover:bg-slate-50 font-medium cursor-pointer"
+                        >
+                          Agregar
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {Array.from(new Set([...suggestions.tags, ...form.tags])).map((tag) => {
+                          const active = form.tags.some((t) => t.toLowerCase() === tag.toLowerCase());
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() =>
+                                setForm((f) => ({
+                                  ...f,
+                                  tags: active
+                                    ? f.tags.filter((t) => t.toLowerCase() !== tag.toLowerCase())
+                                    : appendUniqueTag(f.tags, tag),
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {active && <Check size={11} />}
+                              <span>{tag}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Atributos Personalizados Dinámicos */}
+                    {attributes.length > 0 && (
+                      <div className="border-t border-slate-100 pt-3 space-y-3">
+                        <span className="font-semibold text-slate-900 block">Atributos Personalizados</span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {attributes.map((attr) => (
+                            <div key={attr.id}>
+                              <label className="block font-medium text-slate-700 mb-1">
+                                {attr.name}
+                                {attr.required ? ' *' : ''}
+                              </label>
+                              {renderDynamicAttrInput(attr)}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
-              {/* Dynamic Attributes */}
-              {attributes.length > 0 && (
-                <div className="sm:col-span-3 border-t border-slate-200 pt-3 space-y-3">
-                  <span className="font-semibold text-slate-900 block">Atributos Personalizados</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {attributes.map((attr) => (
-                      <div key={attr.id}>
-                        <label className="block font-medium text-slate-700 mb-1">
-                          {attr.name}
-                          {attr.required ? ' *' : ''}
-                        </label>
-                        {renderDynamicAttrInput(attr)}
-                      </div>
-                    ))}
-                  </div>
+              {/* Footer */}
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 shrink-0">
+                <div className="text-[11px] text-slate-500">
+                  {editing ? `Editando ${editing.code}` : 'Nuevo producto SIRO'} · Web: <span className={`font-semibold ${statusMeta.textClass}`}>{statusMeta.label}</span>
                 </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs border border-slate-200 rounded-xl cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-              >
-                {saving ? 'Guardando...' : 'Guardar Perfume'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 text-xs border border-slate-200 bg-white rounded-xl cursor-pointer hover:bg-slate-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving || uploadingImg}
+                    className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {saving ? 'Guardando...' : 'Guardar Perfume'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Quick Price / Stock Modal */}
       {quickTarget && (
