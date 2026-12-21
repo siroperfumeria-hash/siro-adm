@@ -970,37 +970,145 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.eliminar']),
     async (req: AuthRequest, res) => {
       try {
-        const id = String(req.params.id);
-        const existingProd = (await deps.getDocResilient('productos', id)) as Product | null;
-        await deps.deleteDocResilient('productos', id);
-        // Limpiar referencias del producto eliminado en siro_collections
-        const pidLower = id.trim().toLowerCase();
-        const codeLower = String(existingProd?.code || '').trim().toLowerCase();
-        const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-        const nowIso = new Date().toISOString();
-        let colsChanged = false;
-        for (const col of allCollections) {
-          const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
-          const nextIds = prevIds.filter((raw) => {
-            const t = String(raw || '').trim().toLowerCase();
-            return t !== pidLower && (!codeLower || t !== codeLower);
-          });
-          if (nextIds.length !== prevIds.length) {
-            colsChanged = true;
-            await deps.setDocResilient(
-              'siro_collections',
-              col.id,
-              { ...col, productIds: nextIds, updatedAt: nowIso },
-              false
+        const rawParam = String(req.params.id || '').trim();
+        let id = rawParam;
+        try {
+          id = decodeURIComponent(rawParam).trim();
+        } catch {
+          id = rawParam;
+        }
+        if (!id) {
+          return res.status(400).json({ error: 'Identificador de producto inválido.' });
+        }
+
+        const safeDocIdRegex = /^[a-zA-Z0-9._-]+$/;
+        const isSafeDocId =
+          id.length <= 128 &&
+          id !== '.' &&
+          id !== '..' &&
+          !id.includes('..') &&
+          !id.includes('/') &&
+          !id.includes('\\') &&
+          safeDocIdRegex.test(id);
+
+        let existingProd: Product | null = null;
+        if (isSafeDocId) {
+          existingProd = (await deps.getDocResilient('productos', id)) as Product | null;
+        }
+        if (!existingProd) {
+          const allProds = (await deps.getCollectionData('productos')) as Product[];
+          const idLower = id.toLowerCase();
+          existingProd =
+            allProds.find((p) => String(p.id || '').trim().toLowerCase() === idLower) ||
+            allProds.find((p) => String(p.code || '').trim().toLowerCase() === idLower) ||
+            null;
+        }
+
+        const canonicalId = String(existingProd?.id || id).trim();
+        const canonicalIsSafe =
+          canonicalId.length > 0 &&
+          canonicalId.length <= 128 &&
+          canonicalId !== '.' &&
+          canonicalId !== '..' &&
+          !canonicalId.includes('..') &&
+          !canonicalId.includes('/') &&
+          !canonicalId.includes('\\') &&
+          safeDocIdRegex.test(canonicalId);
+
+        if (canonicalIsSafe) {
+          await deps.deleteDocResilient('productos', canonicalId);
+        } else {
+          const pool = deps.getPool();
+          if (!pool) {
+            return res.status(400).json({
+              error: 'Identificador de producto con caracteres no válidos para eliminación local.',
+            });
+          }
+          const deleteSql = `DELETE FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1`;
+          try {
+            await pool.query(deleteSql, [canonicalId]);
+          } catch (fkErr: any) {
+            if (String(fkErr?.code || '') !== '23503') throw fkErr;
+            const idRes = await pool.query(
+              `SELECT id FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1`,
+              [canonicalId]
             );
+            const numericIds = (idRes.rows || [])
+              .map((r: any) => Number(r.id))
+              .filter((n: number) => Number.isFinite(n));
+            if (numericIds.length > 0) {
+              for (const refTable of [
+                'movimientos_inventario',
+                'ajustes_inventario',
+                'detalle_ventas',
+                'detalle_compras',
+              ]) {
+                try {
+                  await pool.query(
+                    `UPDATE public.${refTable} SET producto_id = NULL WHERE producto_id = ANY($1::int[])`,
+                    [numericIds]
+                  );
+                } catch {
+                  // Ignorar si no existe en un esquema antiguo
+                }
+              }
+            }
+            await pool.query(deleteSql, [canonicalId]);
           }
         }
-        emitRealtime('products', 'deleted', id, req.user?.email);
-        if (colsChanged) {
-          emitRealtime('collections', 'updated', id, req.user?.email);
+
+        // Limpiar referencias del producto eliminado en siro_collections sin fallar el DELETE ya realizado
+        let colsChanged = false;
+        try {
+          const idTokens = new Set<string>(
+            [id, canonicalId, String(existingProd?.code || '')]
+              .map((v) => v.trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+          const nowIso = new Date().toISOString();
+          for (const col of allCollections) {
+            const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
+            const nextIds = prevIds.filter((raw) => !idTokens.has(String(raw || '').trim().toLowerCase()));
+            if (nextIds.length !== prevIds.length) {
+              colsChanged = true;
+              await deps.setDocResilient(
+                'siro_collections',
+                col.id,
+                { ...col, productIds: nextIds, updatedAt: nowIso },
+                false
+              );
+            }
+          }
+        } catch (cleanupErr: any) {
+          console.warn(
+            '[SIRO Delete] No se pudieron limpiar colecciones tras eliminar producto:',
+            cleanupErr?.message || cleanupErr
+          );
         }
-        res.json({ ok: true, id });
+
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'ELIMINAR_PRODUCTO',
+          modulo: 'PRODUCTOS',
+          tabla: 'productos',
+          registroId: canonicalId,
+          detalle: { name: existingProd?.name || '', code: existingProd?.code || '' },
+        });
+
+        emitRealtime('products', 'deleted', canonicalId, req.user?.email, existingProd?.name);
+        if (colsChanged) {
+          emitRealtime('collections', 'updated', canonicalId, req.user?.email);
+        }
+        res.json({ ok: true, id: canonicalId });
       } catch (e: any) {
+        if (String(e?.code || '') === '23503') {
+          return res.status(409).json({
+            error:
+              'No se pudo eliminar el producto porque está referenciado en otros registros de la base de datos. Usa la opción "Archivar" para conservar el historial.',
+          });
+        }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando producto') });
       }
     }

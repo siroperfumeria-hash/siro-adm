@@ -1252,7 +1252,9 @@ export default function App() {
     updateProductsState(prev => prev.map(p => p.id === updatedProd.id ? updatedProd : p));
   };
   const handleDeleteProduct = (productId: string) => {
-    if (!hasUserFunctionPermission(authUser, 'inventario.crear')) return denyPermission('eliminar productos');
+    if (!hasUserFunctionPermission(authUser, 'inventario.crear') && !hasUserFunctionPermission(authUser, 'productos.eliminar')) {
+      return denyPermission('eliminar productos');
+    }
     updateProductsState(prev => prev.filter(p => p.id !== productId));
   };
   const handleUpdateProductStock = (productId: string, newStock: number) => {
@@ -3073,6 +3075,14 @@ export default function App() {
                   products={products}
                   onRefreshProducts={() => {
                     void syncWorker.pullAllWatchedNow();
+                  }}
+                  onProductDeleted={(deletedId) => {
+                    setProducts((prev) => {
+                      const next = prev.filter((p) => String(p.id) !== String(deletedId));
+                      localStorage.setItem('pos_products', JSON.stringify(next));
+                      syncWorker.syncSnapshotFromRemote('productos', next);
+                      return next;
+                    });
                   }}
                 />
               )}

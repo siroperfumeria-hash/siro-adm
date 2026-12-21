@@ -1123,6 +1123,35 @@ async function runSchemaAndSeed(): Promise<boolean> {
       ALTER TABLE public.detalle_compras
         ALTER COLUMN producto_id DROP NOT NULL;
 
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'movimientos_inventario') THEN
+          ALTER TABLE public.movimientos_inventario DROP CONSTRAINT IF EXISTS movimientos_inventario_producto_id_fkey;
+          ALTER TABLE public.movimientos_inventario
+            ADD CONSTRAINT movimientos_inventario_producto_id_fkey
+            FOREIGN KEY (producto_id) REFERENCES public.productos(id) ON DELETE SET NULL;
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'ajustes_inventario') THEN
+          ALTER TABLE public.ajustes_inventario ALTER COLUMN producto_id DROP NOT NULL;
+          ALTER TABLE public.ajustes_inventario DROP CONSTRAINT IF EXISTS ajustes_inventario_producto_id_fkey;
+          ALTER TABLE public.ajustes_inventario
+            ADD CONSTRAINT ajustes_inventario_producto_id_fkey
+            FOREIGN KEY (producto_id) REFERENCES public.productos(id) ON DELETE SET NULL;
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'detalle_ventas') THEN
+          ALTER TABLE public.detalle_ventas DROP CONSTRAINT IF EXISTS detalle_ventas_producto_id_fkey;
+          ALTER TABLE public.detalle_ventas
+            ADD CONSTRAINT detalle_ventas_producto_id_fkey
+            FOREIGN KEY (producto_id) REFERENCES public.productos(id) ON DELETE SET NULL;
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'detalle_compras') THEN
+          ALTER TABLE public.detalle_compras DROP CONSTRAINT IF EXISTS detalle_compras_producto_id_fkey;
+          ALTER TABLE public.detalle_compras
+            ADD CONSTRAINT detalle_compras_producto_id_fkey
+            FOREIGN KEY (producto_id) REFERENCES public.productos(id) ON DELETE SET NULL;
+        END IF;
+      END $$;
+
       ALTER TABLE public.gastos
         ADD COLUMN IF NOT EXISTS source_id TEXT,
         ADD COLUMN IF NOT EXISTS subcategoria TEXT,

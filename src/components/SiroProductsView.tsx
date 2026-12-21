@@ -45,6 +45,7 @@ type ModalTab = 'general' | 'olfativa' | 'imagenes' | 'catalogo' | 'vista_previa
 interface SiroProductsViewProps {
   products: Product[];
   onRefreshProducts: () => void;
+  onProductDeleted?: (productId: string) => void;
 }
 
 function appendUniqueTag(list: string[], value: string): string[] {
@@ -73,7 +74,7 @@ function toggleCsvToken(current: string, token: string): string {
   return [...parts, clean].join(', ');
 }
 
-export default function SiroProductsView({ products, onRefreshProducts }: SiroProductsViewProps) {
+export default function SiroProductsView({ products, onRefreshProducts, onProductDeleted }: SiroProductsViewProps) {
   const { can } = useUserPermissions();
   const canCreate = can('productos.crear') || can('inventario.crear');
   const canEdit = can('productos.editar') || can('inventario.crear');
@@ -82,6 +83,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   const canDelete = can('productos.eliminar') || can('inventario.crear');
 
   const [serverProducts, setServerProducts] = useState<CatalogProduct[]>([]);
+  const [serverLoaded, setServerLoaded] = useState(false);
+  const serverLoadedRef = useRef(false);
+  const productsRef = useRef<Product[]>(products);
+  productsRef.current = products;
   const [attributes, setAttributes] = useState<SiroAttribute[]>([]);
   const [categories, setCategories] = useState<SiroCategory[]>([]);
   const [collections, setCollections] = useState<SiroCollection[]>([]);
@@ -127,6 +132,8 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
 
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<CatalogProduct | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     code: '',
@@ -172,15 +179,19 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
         siroApiFetch<{ collections: SiroCollection[] }>('/api/siro/collections'),
       ]);
       setServerProducts(Array.isArray(prodRes?.products) ? prodRes.products : []);
+      setServerLoaded(true);
+      serverLoadedRef.current = true;
       setAttributes(Array.isArray(attrRes?.attributes) ? attrRes.attributes.filter((a) => a.isActive !== false) : []);
       setCategories(Array.isArray(catRes?.categories) ? catRes.categories.filter((c) => c.isActive !== false) : []);
       setCollections(Array.isArray(colRes?.collections) ? colRes.collections : []);
     } catch {
-      setServerProducts(products as CatalogProduct[]);
+      if (!serverLoadedRef.current) {
+        setServerProducts(productsRef.current as CatalogProduct[]);
+      }
     } finally {
       setLoading(false);
     }
-  }, [products]);
+  }, []);
 
   useEffect(() => {
     void loadCatalog();
@@ -190,7 +201,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     void loadCatalog();
   });
 
-  const displayProducts: CatalogProduct[] = serverProducts.length > 0 ? serverProducts : (products as CatalogProduct[]);
+  const displayProducts: CatalogProduct[] = serverLoaded ? serverProducts : (products as CatalogProduct[]);
 
   const suggestions = useMemo(
     () => buildCatalogSuggestions(displayProducts, categories),
@@ -655,15 +666,27 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || deleting) return;
+    const targetId = String(deleteTarget.id);
+    const targetName = deleteTarget.name;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      await siroApiFetch(`/api/siro/products/${deleteTarget.id}`, { method: 'DELETE' });
+      await siroApiFetch(`/api/siro/products/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
+      setServerProducts((prev) => prev.filter((item) => String(item.id) !== targetId));
+      setServerLoaded(true);
+      serverLoadedRef.current = true;
       setDeleteTarget(null);
-      setBanner({ type: 'ok', text: 'Producto eliminado permanentemente.' });
+      setBanner({ type: 'ok', text: `Producto "${targetName}" eliminado permanentemente.` });
+      onProductDeleted?.(targetId);
       await loadCatalog();
       onRefreshProducts();
     } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Error eliminando producto.' });
+      const msg = err?.message || 'Error eliminando producto.';
+      setDeleteError(msg);
+      setBanner({ type: 'error', text: msg });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -1109,7 +1132,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                           {canDelete && (
                             <button
                               type="button"
-                              onClick={() => setDeleteTarget(p)}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(p);
+                              }}
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                               title="Eliminar"
                             >
@@ -2414,20 +2440,30 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
             <p className="text-xs text-slate-600">
               Si prefieres conservar el historial de ventas sin eliminarlo, usa la opción "Archivar".
             </p>
+            {deleteError && (
+              <div className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800 font-medium">
+                {deleteError}
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 text-xs border border-slate-200 rounded-xl cursor-pointer"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs border border-slate-200 rounded-xl cursor-pointer disabled:opacity-50"
               >
                 Cancelar
               </button>
               <button
                 type="button"
+                disabled={deleting}
                 onClick={() => void handleConfirmDelete()}
-                className="px-4 py-2 text-xs font-semibold bg-rose-600 text-white rounded-xl cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-xl cursor-pointer disabled:opacity-50"
               >
-                Eliminar
+                {deleting ? 'Eliminando...' : 'Eliminar'}
               </button>
             </div>
           </div>

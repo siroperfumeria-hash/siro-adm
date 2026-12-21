@@ -662,6 +662,34 @@ async function runLiveApiAndWsTests() {
         matchingSheets.length === 1,
       'Estado publicado expone ficha completa con múltiples colecciones en /catalog/v1 sin duplicar el producto ni filtrar costo'
     );
+
+    // Eliminar producto permanentemente y validar limpieza en colecciones y catálogo público
+    const delRes = await fetch(`${baseUrl}/api/siro/products/${encodeURIComponent(createdProd.id)}`, {
+      method: 'DELETE',
+      headers: authJsonHeaders,
+    });
+    const delBody = await delRes.json();
+    const afterDelListRes = await fetch(`${baseUrl}/api/siro/products?includeArchived=true`, {
+      headers: { Cookie: cookieHeader },
+    });
+    const afterDelList = await afterDelListRes.json();
+    const afterDelPubRes = await fetch(`${baseUrl}/api/catalog/v1/products`);
+    const afterDelPub = await afterDelPubRes.json();
+    const afterDelColsRes = await fetch(`${baseUrl}/api/siro/collections`, {
+      headers: { Cookie: cookieHeader },
+    });
+    const afterDelCols = await afterDelColsRes.json();
+    const stillInAnyCol = (afterDelCols?.collections || []).some((c: any) =>
+      Array.isArray(c.productIds) && c.productIds.includes(createdProd.id)
+    );
+    assert(
+      delRes.status === 200 &&
+        delBody?.ok === true &&
+        !(afterDelList?.products || []).some((p: any) => p.id === createdProd.id) &&
+        !(afterDelPub?.products || []).some((p: any) => p.id === createdProd.id) &&
+        !stillInAnyCol,
+      'DELETE /api/siro/products/:id elimina el producto y limpia sus referencias en colecciones y catálogo público'
+    );
   } finally {
     if (child.pid) {
       try {

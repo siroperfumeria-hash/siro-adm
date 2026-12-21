@@ -2596,13 +2596,54 @@ export async function deleteDocumentFromRelationalTable(
 ): Promise<void> {
   const mapping = COLLECTION_DELETE_TABLE[collection];
   if (!mapping) return;
-  const key = mapping.keyPrefix ? `${mapping.keyPrefix}${docId}` : docId;
+  const cleanId = String(docId || '').trim();
+  const key = mapping.keyPrefix ? `${mapping.keyPrefix}${cleanId}` : cleanId;
+  if (collection === 'productos' || collection === 'items') {
+    const deleteProductSql = `DELETE FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1`;
+    try {
+      await ex.query(deleteProductSql, [key]);
+      return;
+    } catch (err: any) {
+      if (String(err?.code || '') !== '23503') {
+        throw err;
+      }
+      // Si alguna BD legada no definió ON DELETE SET NULL en las FK de producto_id,
+      // desvincular las referencias numéricas preservando producto_codigo/producto_nombre y reintentar.
+      const idRes = await ex.query(
+        `SELECT id FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1`,
+        [key]
+      );
+      const numericIds = (idRes.rows || [])
+        .map((r: any) => Number(r.id))
+        .filter((n: number) => Number.isFinite(n));
+      if (numericIds.length > 0) {
+        const refTables = [
+          'movimientos_inventario',
+          'ajustes_inventario',
+          'detalle_ventas',
+          'detalle_compras',
+        ];
+        for (const refTable of refTables) {
+          try {
+            await ex.query(
+              `UPDATE public.${refTable} SET producto_id = NULL WHERE producto_id = ANY($1::int[])`,
+              [numericIds]
+            );
+          } catch {
+            // Ignorar si la tabla o columna no existe en un esquema antiguo
+          }
+        }
+      }
+      await ex.query(deleteProductSql, [key]);
+      return;
+    }
+  }
   if (mapping.hasNumericId) {
     if (collection === 'periodos_contables') {
-      const periodoCode = docId.replace(/^per_/, '');
+      const periodoCode = cleanId.replace(/^per_/, '');
       await ex.query(
         `DELETE FROM public.periodos_contables WHERE periodo = $1 OR periodo = $2 OR id::text = $1`,
-        [docId, periodoCode]
+        [cleanId, periodoCode]
       );
     } else {
       await ex.query(
@@ -2614,9 +2655,9 @@ export async function deleteDocumentFromRelationalTable(
     await ex.query(`DELETE FROM public.${mapping.table} WHERE ${mapping.column} = $1`, [key]);
   }
   if (collection === 'ventas') {
-    await ex.query(`DELETE FROM public.cuentas_por_cobrar WHERE source_id = $1`, [`cxc_venta_${docId}`]);
+    await ex.query(`DELETE FROM public.cuentas_por_cobrar WHERE source_id = $1`, [`cxc_venta_${cleanId}`]);
   } else if (collection === 'compras') {
-    await ex.query(`DELETE FROM public.cuentas_por_pagar WHERE source_id = $1`, [`cxp_compra_${docId}`]);
+    await ex.query(`DELETE FROM public.cuentas_por_pagar WHERE source_id = $1`, [`cxp_compra_${cleanId}`]);
   }
 }
 
