@@ -27,6 +27,7 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
 
   const [collections, setCollections] = useState<SiroCollection[]>([]);
   const [categories, setCategories] = useState<SiroCategory[]>([]);
+  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -54,12 +55,14 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [colRes, catRes] = await Promise.all([
+      const [colRes, catRes, prodRes] = await Promise.all([
         siroApiFetch<{ collections: SiroCollection[] }>('/api/siro/collections'),
         siroApiFetch<{ categories: SiroCategory[] }>('/api/siro/categories'),
+        siroApiFetch<{ products: Product[] }>('/api/siro/products?includeArchived=true').catch(() => ({ products: [] as Product[] })),
       ]);
       setCollections(Array.isArray(colRes?.collections) ? colRes.collections : []);
       setCategories(Array.isArray(catRes?.categories) ? catRes.categories : []);
+      setLiveProducts(Array.isArray(prodRes?.products) ? prodRes.products : []);
     } catch (e: any) {
       setBanner({ type: 'error', text: e?.message || 'Error cargando colecciones.' });
     } finally {
@@ -75,9 +78,11 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
     void loadData();
   });
 
+  const displayProducts = liveProducts.length > 0 ? liveProducts : products;
+
   const activeProducts = useMemo(
-    () => products.filter((p) => (p.productStatus || 'activo') !== 'archivado'),
-    [products]
+    () => displayProducts.filter((p) => String(p.productStatus || 'activo').toLowerCase() !== 'archivado'),
+    [displayProducts]
   );
 
   const filteredPickerProducts = useMemo(() => {
@@ -118,7 +123,7 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
       description: col.description || '',
       coverImage: col.coverImage || '',
       category: col.category || '',
-      isActive: col.isActive,
+      isActive: col.isActive !== false,
       productIds: Array.isArray(col.productIds) ? [...col.productIds] : [],
       layout: col.visualConfig?.layout || 'grid',
       subtitle: col.visualConfig?.subtitle || '',
@@ -219,7 +224,7 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
     try {
       await siroApiFetch(`/api/siro/collections/${col.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ isActive: !col.isActive }),
+        body: JSON.stringify({ isActive: !(col.isActive !== false) }),
       });
       await loadData();
     } catch (e: any) {
@@ -239,12 +244,18 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
     }
   };
 
-  const toggleProductInForm = (pid: string) => {
+  const toggleProductInForm = (p: Product) => {
+    const pidLower = String(p.id || '').trim().toLowerCase();
+    const codeLower = String(p.code || '').trim().toLowerCase();
+    const matches = (raw: string) => {
+      const t = String(raw || '').trim().toLowerCase();
+      return Boolean(t && (t === pidLower || (codeLower && t === codeLower)));
+    };
     setForm((f) => ({
       ...f,
-      productIds: f.productIds.includes(pid)
-        ? f.productIds.filter((id) => id !== pid)
-        : [...f.productIds, pid],
+      productIds: f.productIds.some(matches)
+        ? f.productIds.filter((id) => !matches(id))
+        : [...f.productIds, p.id],
     }));
   };
 
@@ -348,7 +359,7 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
               <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                    <span>{col.isActive ? 'Publicada' : 'Borrador'}</span>
+                    <span>{col.isActive !== false ? 'Publicada' : 'Borrador'}</span>
                     <span aria-hidden="true">·</span>
                     <span>{col.category || 'General'}</span>
                     <span aria-hidden="true">·</span>
@@ -385,9 +396,9 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
                         type="button"
                         onClick={() => void handleToggleActive(col)}
                         className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                        title={col.isActive ? 'Ocultar' : 'Publicar'}
+                        title={col.isActive !== false ? 'Ocultar' : 'Publicar'}
                       >
-                        {col.isActive ? <Eye size={13} /> : <EyeOff size={13} />}
+                        {col.isActive !== false ? <Eye size={13} /> : <EyeOff size={13} />}
                       </button>
                     </div>
                     <div className="inline-flex items-center gap-1.5">
@@ -569,7 +580,12 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
                     </div>
                   ) : (
                     filteredPickerProducts.map((p) => {
-                      const selected = form.productIds.includes(p.id);
+                      const pidLower = String(p.id || '').trim().toLowerCase();
+                      const codeLower = String(p.code || '').trim().toLowerCase();
+                      const selected = form.productIds.some((raw) => {
+                        const t = String(raw || '').trim().toLowerCase();
+                        return Boolean(t && (t === pidLower || (codeLower && t === codeLower)));
+                      });
                       return (
                         <label
                           key={p.id}
@@ -579,7 +595,7 @@ export default function SiroCollectionsView({ products }: SiroCollectionsViewPro
                             <input
                               type="checkbox"
                               checked={selected}
-                              onChange={() => toggleProductInForm(p.id)}
+                              onChange={() => toggleProductInForm(p)}
                             />
                             <div className="min-w-0">
                               <div className="font-medium text-slate-900 truncate">{p.name}</div>

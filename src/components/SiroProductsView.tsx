@@ -172,8 +172,8 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
         siroApiFetch<{ collections: SiroCollection[] }>('/api/siro/collections'),
       ]);
       setServerProducts(Array.isArray(prodRes?.products) ? prodRes.products : []);
-      setAttributes(Array.isArray(attrRes?.attributes) ? attrRes.attributes.filter((a) => a.isActive) : []);
-      setCategories(Array.isArray(catRes?.categories) ? catRes.categories.filter((c) => c.isActive) : []);
+      setAttributes(Array.isArray(attrRes?.attributes) ? attrRes.attributes.filter((a) => a.isActive !== false) : []);
+      setCategories(Array.isArray(catRes?.categories) ? catRes.categories.filter((c) => c.isActive !== false) : []);
       setCollections(Array.isArray(colRes?.collections) ? colRes.collections : []);
     } catch {
       setServerProducts(products as CatalogProduct[]);

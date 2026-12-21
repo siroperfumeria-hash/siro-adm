@@ -417,7 +417,7 @@ export const PRODUCT_ALLOWED_KEYS = [
   'code', 'name', 'price', 'wholesalePrice', 'creditPrice', 'cost', 'stock', 'minStock',
   'unit', 'brand', 'category', 'categories', 'subcategory', 'description', 'taxRate', 'taxType',
   'bodega', 'ubicacionBodega', 'stockPorBodega', 'active', 'activa',
-  'collection', 'collections', 'gender', 'olfactoryFamily', 'topNotes', 'heartNotes', 'baseNotes',
+  'collection', 'collections', 'collectionIds', 'gender', 'olfactoryFamily', 'topNotes', 'heartNotes', 'baseNotes',
   'mainAccords', 'recommendedSeason', 'usageOccasion', 'concentration', 'size', 'sizeMl',
   'mainImage', 'galleryImages', 'tags', 'catalogStatus', 'productStatus', 'customAttributes', 'archivedAt', 'updatedAt'
 ] as const;
@@ -427,7 +427,7 @@ export const PRODUCT_SHEET_ALLOWED_KEYS = [
   'olfactoryFamily', 'topNotes', 'heartNotes', 'baseNotes',
   'mainAccords', 'recommendedSeason', 'usageOccasion',
   'mainImage', 'galleryImages',
-  'category', 'categories', 'collection', 'collections', 'tags', 'catalogStatus',
+  'category', 'categories', 'collection', 'collections', 'collectionIds', 'tags', 'catalogStatus',
   'customAttributes', 'updatedAt'
 ] as const;
 

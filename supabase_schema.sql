@@ -1423,17 +1423,12 @@ SELECT
       THEN jsonb_build_array(TRIM(p.categoria))
     ELSE '[]'::jsonb
   END AS categories,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') AS collection,
-  CASE
-    WHEN jsonb_typeof(p.extra_json->'collections') = 'array'
-      THEN p.extra_json->'collections'
-    ELSE '[]'::jsonb
-  END AS collections,
-  CASE
-    WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array'
-      THEN p.extra_json->'collectionIds'
-    ELSE '[]'::jsonb
-  END AS collection_ids,
+  COALESCE(
+    NULLIF(TRIM(rc.first_collection_name), ''),
+    NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '')
+  ) AS collection,
+  COALESCE(rc.collection_names, '[]'::jsonb) AS collections,
+  COALESCE(rc.collection_ids, '[]'::jsonb) AS collection_ids,
   NULLIF(TRIM(COALESCE(p.extra_json->>'gender', '')), '') AS gender,
   NULLIF(TRIM(COALESCE(p.extra_json->>'concentration', '')), '') AS concentration,
   COALESCE(
@@ -1524,6 +1519,109 @@ FROM public.productos p
 LEFT JOIN public.siro_media m_main
   ON TRIM(COALESCE(p.extra_json->>'mainImage', '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
  AND m_main.id = SUBSTRING(TRIM(p.extra_json->>'mainImage') FROM 'img_[a-f0-9]{16,40}$')
+LEFT JOIN LATERAL (
+  WITH matched_cols AS (
+    SELECT
+      COALESCE(NULLIF(TRIM(c.source_id), ''), c.id::TEXT) AS col_id,
+      TRIM(c.name) AS col_name,
+      c.display_order,
+      c.id AS raw_id
+    FROM public.siro_collections c
+    WHERE COALESCE(c.is_active, TRUE) = TRUE
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(
+            CASE
+              WHEN jsonb_typeof(c.product_ids_json) = 'array' THEN c.product_ids_json
+              ELSE '[]'::jsonb
+            END
+          ) AS pid(val)
+          WHERE TRIM(pid.val) <> ''
+            AND LOWER(TRIM(pid.val)) IN (
+              LOWER(TRIM(COALESCE(p.source_id, ''))),
+              LOWER(TRIM(p.id::TEXT)),
+              LOWER(TRIM(COALESCE(p.codigo, '')))
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(
+            CASE
+              WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array' THEN p.extra_json->'collectionIds'
+              ELSE '[]'::jsonb
+            END
+          ) AS cid(val)
+          WHERE TRIM(cid.val) <> ''
+            AND LOWER(TRIM(cid.val)) IN (
+              LOWER(TRIM(COALESCE(c.source_id, ''))),
+              LOWER(TRIM(c.id::TEXT))
+            )
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(
+            CASE
+              WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
+              ELSE '[]'::jsonb
+            END
+          ) AS cname(val)
+          WHERE TRIM(cname.val) <> ''
+            AND LOWER(TRIM(cname.val)) IN (
+              LOWER(TRIM(COALESCE(c.source_id, ''))),
+              LOWER(TRIM(c.id::TEXT)),
+              LOWER(TRIM(COALESCE(c.name, ''))),
+              LOWER(TRIM(COALESCE(c.slug, '')))
+            )
+        )
+        OR (
+          NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
+          AND LOWER(TRIM(p.extra_json->>'collection')) IN (
+            LOWER(TRIM(COALESCE(c.source_id, ''))),
+            LOWER(TRIM(c.id::TEXT)),
+            LOWER(TRIM(COALESCE(c.name, ''))),
+            LOWER(TRIM(COALESCE(c.slug, '')))
+          )
+        )
+      )
+  ),
+  all_names AS (
+    SELECT col_name AS name, 0 AS src_ord, display_order AS ord1, raw_id AS ord2
+    FROM matched_cols
+    WHERE col_name <> ''
+    UNION ALL
+    SELECT TRIM(e.val) AS name, 1 AS src_ord, 999999 AS ord1, e.ord::INT AS ord2
+    FROM jsonb_array_elements_text(
+      CASE
+        WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
+        ELSE '[]'::jsonb
+      END
+    ) WITH ORDINALITY AS e(val, ord)
+    WHERE TRIM(e.val) <> ''
+      AND NOT EXISTS (
+        SELECT 1 FROM matched_cols mc
+        WHERE LOWER(mc.col_name) = LOWER(TRIM(e.val))
+           OR LOWER(mc.col_id) = LOWER(TRIM(e.val))
+      )
+    UNION ALL
+    SELECT TRIM(p.extra_json->>'collection') AS name, 2 AS src_ord, 999999 AS ord1, 0 AS ord2
+    WHERE NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM matched_cols mc
+        WHERE LOWER(mc.col_name) = LOWER(TRIM(p.extra_json->>'collection'))
+           OR LOWER(mc.col_id) = LOWER(TRIM(p.extra_json->>'collection'))
+      )
+  ),
+  dedup_names AS (
+    SELECT DISTINCT ON (LOWER(name)) name, src_ord, ord1, ord2
+    FROM all_names
+    ORDER BY LOWER(name), src_ord, ord1, ord2
+  )
+  SELECT
+    (SELECT jsonb_agg(col_id ORDER BY display_order ASC, raw_id ASC) FROM matched_cols) AS collection_ids,
+    (SELECT jsonb_agg(name ORDER BY src_ord ASC, ord1 ASC, ord2 ASC) FROM dedup_names) AS collection_names,
+    (SELECT name FROM dedup_names ORDER BY src_ord ASC, ord1 ASC, ord2 ASC LIMIT 1) AS first_collection_name
+) rc ON TRUE
 WHERE (
   CASE
     WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
@@ -1550,10 +1648,88 @@ SELECT
   END AS cover_image,
   NULLIF(TRIM(COALESCE(c.category, '')), '') AS category,
   c.display_order,
-  CASE
-    WHEN jsonb_typeof(c.product_ids_json) = 'array' THEN c.product_ids_json
-    ELSE '[]'::jsonb
-  END AS product_ids,
+  COALESCE(
+    (
+      SELECT jsonb_agg(pub.prod_id ORDER BY pub.sort_bucket ASC, pub.manual_ord ASC, pub.raw_id ASC)
+      FROM (
+        SELECT
+          COALESCE(NULLIF(TRIM(p.source_id), ''), p.id::TEXT) AS prod_id,
+          p.id AS raw_id,
+          CASE WHEN ord_match.ord IS NOT NULL THEN 0 ELSE 1 END AS sort_bucket,
+          COALESCE(ord_match.ord, 999999) AS manual_ord
+        FROM public.productos p
+        LEFT JOIN LATERAL (
+          SELECT MIN(pid.ord) AS ord
+          FROM jsonb_array_elements_text(
+            CASE
+              WHEN jsonb_typeof(c.product_ids_json) = 'array' THEN c.product_ids_json
+              ELSE '[]'::jsonb
+            END
+          ) WITH ORDINALITY AS pid(val, ord)
+          WHERE TRIM(pid.val) <> ''
+            AND LOWER(TRIM(pid.val)) IN (
+              LOWER(TRIM(COALESCE(p.source_id, ''))),
+              LOWER(TRIM(p.id::TEXT)),
+              LOWER(TRIM(COALESCE(p.codigo, '')))
+            )
+        ) ord_match ON TRUE
+        WHERE (
+          CASE
+            WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+              THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
+            WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+              THEN 'borrador'
+            WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+              THEN 'archivado'
+            ELSE 'publicado'
+          END
+        ) = 'publicado'
+          AND (
+            ord_match.ord IS NOT NULL
+            OR EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(
+                CASE
+                  WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array' THEN p.extra_json->'collectionIds'
+                  ELSE '[]'::jsonb
+                END
+              ) AS cid(val)
+              WHERE TRIM(cid.val) <> ''
+                AND LOWER(TRIM(cid.val)) IN (
+                  LOWER(TRIM(COALESCE(c.source_id, ''))),
+                  LOWER(TRIM(c.id::TEXT))
+                )
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(
+                CASE
+                  WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
+                  ELSE '[]'::jsonb
+                END
+              ) AS cname(val)
+              WHERE TRIM(cname.val) <> ''
+                AND LOWER(TRIM(cname.val)) IN (
+                  LOWER(TRIM(COALESCE(c.source_id, ''))),
+                  LOWER(TRIM(c.id::TEXT)),
+                  LOWER(TRIM(COALESCE(c.name, ''))),
+                  LOWER(TRIM(COALESCE(c.slug, '')))
+                )
+            )
+            OR (
+              NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
+              AND LOWER(TRIM(p.extra_json->>'collection')) IN (
+                LOWER(TRIM(COALESCE(c.source_id, ''))),
+                LOWER(TRIM(c.id::TEXT)),
+                LOWER(TRIM(COALESCE(c.name, ''))),
+                LOWER(TRIM(COALESCE(c.slug, '')))
+              )
+            )
+          )
+      ) pub
+    ),
+    '[]'::jsonb
+  ) AS product_ids,
   CASE
     WHEN jsonb_typeof(c.visual_config_json) = 'object' THEN c.visual_config_json
     ELSE '{}'::jsonb
@@ -1563,7 +1739,7 @@ FROM public.siro_collections c
 LEFT JOIN public.siro_media m_cov
   ON TRIM(COALESCE(c.cover_image, '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
  AND m_cov.id = SUBSTRING(TRIM(c.cover_image) FROM 'img_[a-f0-9]{16,40}$')
-WHERE c.is_active = TRUE
+WHERE COALESCE(c.is_active, TRUE) = TRUE
 ORDER BY c.display_order ASC, c.id ASC;
 
 DROP VIEW IF EXISTS public.catalogo_categorias_siro;
@@ -1577,7 +1753,7 @@ SELECT
   c.display_order,
   c.updated_at
 FROM public.siro_categories c
-WHERE c.is_active = TRUE
+WHERE COALESCE(c.is_active, TRUE) = TRUE
 ORDER BY c.display_order ASC, c.id ASC;
 
 DROP VIEW IF EXISTS public.catalogo_atributos_siro;
@@ -1595,7 +1771,7 @@ SELECT
   a.display_order,
   a.updated_at
 FROM public.siro_attributes a
-WHERE a.is_active = TRUE
+WHERE COALESCE(a.is_active, TRUE) = TRUE
 ORDER BY a.display_order ASC, a.id ASC;
 
 DROP VIEW IF EXISTS public.catalogo_siro_club_premios;

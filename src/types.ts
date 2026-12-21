@@ -36,6 +36,7 @@ export interface Product {
   // SIRO ADMIN - Perfumería y Catálogo Digital
   collection?: string;
   collections?: string[];
+  collectionIds?: string[];
   gender?: 'Unisex' | 'Femenino' | 'Masculino' | string;
   olfactoryFamily?: string;
   topNotes?: string;

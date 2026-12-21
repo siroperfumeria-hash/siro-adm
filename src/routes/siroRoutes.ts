@@ -186,40 +186,79 @@ function parseSizeMl(size?: string, sizeMl?: unknown): number | undefined {
   return undefined;
 }
 
+function normalizeProductStatusLower(status?: string): string {
+  return String(status || '').trim().toLowerCase();
+}
+
+function collectionMatchesProduct(p: Product, col: SiroCollection): boolean {
+  const pidLower = String(p.id || '').trim().toLowerCase();
+  const codeLower = String(p.code || '').trim().toLowerCase();
+  const colIdLower = String(col.id || '').trim().toLowerCase();
+  const colNameLower = String(col.name || '').trim().toLowerCase();
+  const colSlugLower = String(col.slug || '').trim().toLowerCase();
+
+  if (Array.isArray(col.productIds)) {
+    const inList = col.productIds.some((raw) => {
+      const token = String(raw || '').trim().toLowerCase();
+      return Boolean(token && (token === pidLower || (codeLower && token === codeLower)));
+    });
+    if (inList) return true;
+  }
+
+  if (Array.isArray(p.collectionIds)) {
+    const inIds = p.collectionIds.some((raw) => {
+      const token = String(raw || '').trim().toLowerCase();
+      return Boolean(token && token === colIdLower);
+    });
+    if (inIds) return true;
+  }
+
+  const declaredNames = [
+    ...(Array.isArray(p.collections) ? p.collections : []),
+    ...(p.collection ? [p.collection] : []),
+  ];
+  return declaredNames.some((raw) => {
+    const token = String(raw || '').trim().toLowerCase();
+    return Boolean(
+      token &&
+        ((colIdLower && token === colIdLower) ||
+          (colNameLower && token === colNameLower) ||
+          (colSlugLower && token === colSlugLower))
+    );
+  });
+}
+
 function resolveProductCollections(
   p: Product,
   collectionsList: SiroCollection[]
 ): { collectionIds: string[]; collectionNames: string[] } {
   const idSet = new Set<string>();
   const nameSet = new Set<string>();
-  const colById = new Map(collectionsList.map((c) => [c.id, c]));
+  const colById = new Map(collectionsList.map((c) => [c.id.toLowerCase(), c]));
   const colByName = new Map(collectionsList.map((c) => [c.name.trim().toLowerCase(), c]));
+  const colBySlug = new Map(collectionsList.map((c) => [String(c.slug || '').trim().toLowerCase(), c]));
 
   for (const col of collectionsList) {
-    if (Array.isArray(col.productIds) && col.productIds.includes(p.id)) {
+    if (collectionMatchesProduct(p, col)) {
       idSet.add(col.id);
       nameSet.add(col.name);
     }
   }
 
   const declared = [
+    ...(Array.isArray(p.collectionIds) ? p.collectionIds : []),
     ...(Array.isArray(p.collections) ? p.collections : []),
     ...(p.collection ? [p.collection] : []),
   ];
   for (const entry of declared) {
     const trimmed = String(entry || '').trim();
     if (!trimmed) continue;
-    const byId = colById.get(trimmed);
-    if (byId) {
-      idSet.add(byId.id);
-      nameSet.add(byId.name);
-      continue;
-    }
-    const byName = colByName.get(trimmed.toLowerCase());
-    if (byName) {
-      idSet.add(byName.id);
-      nameSet.add(byName.name);
-    } else {
+    const lower = trimmed.toLowerCase();
+    const matched = colById.get(lower) || colByName.get(lower) || colBySlug.get(lower);
+    if (matched) {
+      idSet.add(matched.id);
+      nameSet.add(matched.name);
+    } else if (!Array.isArray(p.collectionIds) || !p.collectionIds.includes(trimmed)) {
       nameSet.add(trimmed);
     }
   }
@@ -298,7 +337,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     cleanBody: Record<string, any>,
     allowed: Record<string, any>,
     existingCollections: SiroCollection[],
-    nowIso: string
+    nowIso: string,
+    productCode?: string
   ): Promise<{ collectionIds: string[]; collectionNames: string[]; changed: boolean }> => {
     const requestedColRefs: string[] = Array.isArray(cleanBody.collectionIds)
       ? cleanBody.collectionIds.map((x: any) => String(x || '').trim()).filter(Boolean)
@@ -311,6 +351,13 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
       refLowerSet.add(allowed.collection.trim().toLowerCase());
     }
 
+    const pidLower = String(productId || '').trim().toLowerCase();
+    const codeLower = String(productCode || '').trim().toLowerCase();
+    const isProductToken = (raw: string): boolean => {
+      const t = String(raw || '').trim().toLowerCase();
+      return Boolean(t && (t === pidLower || (codeLower && t === codeLower)));
+    };
+
     const matchedColIds = new Set<string>();
     const syncedCollectionIds: string[] = [];
     const syncedCollectionNames: string[] = [];
@@ -320,20 +367,26 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
       const matches =
         refLowerSet.has(col.id.toLowerCase()) ||
         refLowerSet.has(col.name.trim().toLowerCase()) ||
-        refLowerSet.has(col.slug.trim().toLowerCase());
-      const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
-      const currentlyMember = prevIds.includes(productId);
+        refLowerSet.has(String(col.slug || '').trim().toLowerCase());
+      const prevIds = Array.isArray(col.productIds)
+        ? col.productIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const currentlyMember = prevIds.some((pid) => isProductToken(pid));
+      const hasCanonicalExact = prevIds.includes(productId);
 
       if (matches) {
         matchedColIds.add(col.id);
         syncedCollectionIds.push(col.id);
         syncedCollectionNames.push(col.name);
-        if (!currentlyMember) {
+        if (!currentlyMember || !hasCanonicalExact) {
+          const nextIds = Array.from(
+            new Set([...prevIds.filter((pid) => !isProductToken(pid)), productId])
+          );
           changed = true;
           await deps.setDocResilient(
             'siro_collections',
             col.id,
-            { ...col, productIds: [...prevIds, productId], updatedAt: nowIso },
+            { ...col, productIds: nextIds, updatedAt: nowIso },
             false
           );
         }
@@ -342,7 +395,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         await deps.setDocResilient(
           'siro_collections',
           col.id,
-          { ...col, productIds: prevIds.filter((pid) => pid !== productId), updatedAt: nowIso },
+          { ...col, productIds: prevIds.filter((pid) => !isProductToken(pid)), updatedAt: nowIso },
           false
         );
       }
@@ -351,13 +404,13 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     for (const rawRef of requestedColRefs) {
       const matched = existingCollections.find(
         (c) =>
-          c.id === rawRef ||
+          c.id.toLowerCase() === rawRef.toLowerCase() ||
           c.name.trim().toLowerCase() === rawRef.toLowerCase() ||
-          c.slug.trim().toLowerCase() === rawRef.toLowerCase()
+          String(c.slug || '').trim().toLowerCase() === rawRef.toLowerCase()
       );
       if (!matched && !matchedColIds.has(rawRef)) {
         const cleanName = sanitizePlainText(rawRef, 120);
-        if (cleanName && !syncedCollectionNames.includes(cleanName)) {
+        if (cleanName && !syncedCollectionNames.some((n) => n.toLowerCase() === cleanName.toLowerCase())) {
           syncedCollectionNames.push(cleanName);
         }
       }
@@ -407,7 +460,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         const includeArchived = req.query.includeArchived === 'true';
 
         if (!includeArchived && !status) {
-          items = items.filter((p) => (p.productStatus || 'activo') !== 'archivado');
+          items = items.filter((p) => normalizeProductStatusLower(p.productStatus || 'activo') !== 'archivado');
         }
         if (q) {
           items = items.filter((p) =>
@@ -438,10 +491,18 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           );
         }
         if (collection) {
+          const colSlugById = new Map(
+            collections.map((c) => [c.id.toLowerCase(), String(c.slug || '').trim().toLowerCase()])
+          );
           items = items.filter(
             (p) =>
               String(p.collection || '').toLowerCase() === collection ||
-              (p.collections || []).some((c) => c.toLowerCase() === collection)
+              (p.collections || []).some((c) => c.toLowerCase() === collection) ||
+              (p.collectionIds || []).some(
+                (cid) =>
+                  cid.toLowerCase() === collection ||
+                  colSlugById.get(cid.toLowerCase()) === collection
+              )
           );
         }
         if (status) items = items.filter((p) => String(p.productStatus || 'activo').toLowerCase() === status);
@@ -554,7 +615,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         const nowIso = new Date().toISOString();
 
         const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-        const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso);
+        const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso, code);
 
         const nextCategories = sanitizeStringList(
           [
@@ -588,6 +649,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
           collection: colSync.collectionNames[0] || '',
           collections: colSync.collectionNames,
+          collectionIds: colSync.collectionIds,
           gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
           concentration: allowed.concentration ? sanitizePlainText(String(allowed.concentration), 80) : undefined,
           olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
@@ -601,16 +663,16 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           size: sizeLabel,
           mainImage: typeof allowed.mainImage === 'string' && allowed.mainImage.trim() ? allowed.mainImage.trim() : undefined,
           galleryImages: gallery,
-          productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(String(allowed.productStatus))
-            ? (allowed.productStatus as Product['productStatus'])
+          productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(allowed.productStatus))
+            ? (normalizeProductStatusLower(allowed.productStatus) as Product['productStatus'])
             : stock <= 0
             ? 'agotado'
             : 'activo',
-          catalogStatus: ['borrador', 'publicado', 'archivado'].includes(String(allowed.catalogStatus))
-            ? (allowed.catalogStatus as Product['catalogStatus'])
-            : allowed.productStatus === 'borrador'
+          catalogStatus: ['borrador', 'publicado', 'archivado'].includes(normalizeProductStatusLower(allowed.catalogStatus))
+            ? (normalizeProductStatusLower(allowed.catalogStatus) as Product['catalogStatus'])
+            : normalizeProductStatusLower(allowed.productStatus) === 'borrador'
             ? 'borrador'
-            : allowed.productStatus === 'archivado'
+            : normalizeProductStatusLower(allowed.productStatus) === 'archivado'
             ? 'archivado'
             : 'publicado',
           sizeMl: sizeMlVal,
@@ -711,7 +773,14 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         let colsChanged = false;
         if (hasCollectionUpdate) {
           const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-          const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso);
+          const colSync = await syncProductCollections(
+            id,
+            cleanBody,
+            allowed,
+            allCollections,
+            nowIso,
+            String(allowed.code ?? existing.code ?? '')
+          );
           syncedCollectionIds = colSync.collectionIds;
           syncedCollectionNames = colSync.collectionNames;
           colsChanged = colSync.changed;
@@ -792,13 +861,24 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           categories: nextCategories,
           collection: hasCollectionUpdate ? syncedCollectionNames[0] || '' : existing.collection,
           collections: hasCollectionUpdate ? syncedCollectionNames : existing.collections,
-          productStatus: nextStatus,
+          collectionIds: hasCollectionUpdate ? syncedCollectionIds : existing.collectionIds,
+          productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(nextStatus))
+            ? normalizeProductStatusLower(nextStatus)
+            : nextStatus,
           catalogStatus:
-            allowed.catalogStatus && ['borrador', 'publicado', 'archivado'].includes(String(allowed.catalogStatus))
-              ? allowed.catalogStatus
-              : nextStatus === 'borrador'
+            allowed.catalogStatus && ['borrador', 'publicado', 'archivado'].includes(normalizeProductStatusLower(allowed.catalogStatus))
+              ? normalizeProductStatusLower(allowed.catalogStatus)
+              : allowed.productStatus !== undefined && normalizeProductStatusLower(allowed.productStatus) === 'borrador'
               ? 'borrador'
-              : nextStatus === 'archivado'
+              : allowed.productStatus !== undefined && normalizeProductStatusLower(allowed.productStatus) === 'archivado'
+              ? 'archivado'
+              : allowed.productStatus !== undefined &&
+                (normalizeProductStatusLower(allowed.productStatus) === 'activo' ||
+                  normalizeProductStatusLower(allowed.productStatus) === 'agotado')
+              ? 'publicado'
+              : normalizeProductStatusLower(nextStatus) === 'borrador'
+              ? 'borrador'
+              : normalizeProductStatusLower(nextStatus) === 'archivado'
               ? 'archivado'
               : existing.catalogStatus || 'publicado',
           updatedAt: nowIso,
@@ -891,8 +971,34 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     async (req: AuthRequest, res) => {
       try {
         const id = String(req.params.id);
+        const existingProd = (await deps.getDocResilient('productos', id)) as Product | null;
         await deps.deleteDocResilient('productos', id);
+        // Limpiar referencias del producto eliminado en siro_collections
+        const pidLower = id.trim().toLowerCase();
+        const codeLower = String(existingProd?.code || '').trim().toLowerCase();
+        const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+        const nowIso = new Date().toISOString();
+        let colsChanged = false;
+        for (const col of allCollections) {
+          const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
+          const nextIds = prevIds.filter((raw) => {
+            const t = String(raw || '').trim().toLowerCase();
+            return t !== pidLower && (!codeLower || t !== codeLower);
+          });
+          if (nextIds.length !== prevIds.length) {
+            colsChanged = true;
+            await deps.setDocResilient(
+              'siro_collections',
+              col.id,
+              { ...col, productIds: nextIds, updatedAt: nowIso },
+              false
+            );
+          }
+        }
         emitRealtime('products', 'deleted', id, req.user?.email);
+        if (colsChanged) {
+          emitRealtime('collections', 'updated', id, req.user?.email);
+        }
         res.json({ ok: true, id });
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando producto') });
@@ -1064,56 +1170,16 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         let syncedCollectionNames: string[] = [];
 
         if (hasCollectionUpdate) {
-          const refLowerSet = new Set(requestedColRefs.map((r) => r.toLowerCase()));
-          if (typeof allowed.collection === 'string' && allowed.collection.trim()) {
-            refLowerSet.add(allowed.collection.trim().toLowerCase());
-          }
-          const matchedColIds = new Set<string>();
-          for (const col of allCollections) {
-            const matches =
-              refLowerSet.has(col.id.toLowerCase()) ||
-              refLowerSet.has(col.name.trim().toLowerCase()) ||
-              refLowerSet.has(col.slug.trim().toLowerCase());
-            const prevIds = Array.isArray(col.productIds) ? col.productIds : [];
-            const currentlyMember = prevIds.includes(id);
-
-            if (matches) {
-              matchedColIds.add(col.id);
-              syncedCollectionIds.push(col.id);
-              syncedCollectionNames.push(col.name);
-              if (!currentlyMember) {
-                await deps.setDocResilient(
-                  'siro_collections',
-                  col.id,
-                  { ...col, productIds: [...prevIds, id], updatedAt: nowIso },
-                  false
-                );
-              }
-            } else if (currentlyMember) {
-              await deps.setDocResilient(
-                'siro_collections',
-                col.id,
-                { ...col, productIds: prevIds.filter((pid) => pid !== id), updatedAt: nowIso },
-                false
-              );
-            }
-          }
-
-          // Incluir colecciones de texto libre si no existían como documento visual
-          for (const rawRef of requestedColRefs) {
-            const matched = allCollections.find(
-              (c) =>
-                c.id === rawRef ||
-                c.name.trim().toLowerCase() === rawRef.toLowerCase() ||
-                c.slug.trim().toLowerCase() === rawRef.toLowerCase()
-            );
-            if (!matched && !matchedColIds.has(rawRef)) {
-              const cleanName = sanitizePlainText(rawRef, 120);
-              if (cleanName && !syncedCollectionNames.includes(cleanName)) {
-                syncedCollectionNames.push(cleanName);
-              }
-            }
-          }
+          const colSync = await syncProductCollections(
+            id,
+            cleanBody,
+            allowed,
+            allCollections,
+            nowIso,
+            existing.code
+          );
+          syncedCollectionIds = colSync.collectionIds;
+          syncedCollectionNames = colSync.collectionNames;
         } else {
           const resolved = resolveProductCollections(existing, allCollections);
           syncedCollectionIds = resolved.collectionIds;
@@ -1250,6 +1316,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           categories: nextCategories,
           collection: syncedCollectionNames[0] || '',
           collections: syncedCollectionNames,
+          collectionIds: syncedCollectionIds,
           tags:
             allowed.tags !== undefined
               ? sanitizeStringList(allowed.tags, 20, 50)
@@ -1641,15 +1708,153 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     requireRoleOrFunction(['ADMINISTRADOR'], ['colecciones.ver', 'inventario.ver', 'productos.ver']),
     async (_req: AuthRequest, res) => {
       try {
-        const collections = ((await deps.getCollectionData('siro_collections')) as SiroCollection[]).sort(
-          (a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0)
+        const [rawCollections, allProducts] = await Promise.all([
+          deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+          deps.getCollectionData('productos') as Promise<Product[]>,
+        ]);
+        const prodById = new Map(allProducts.map((p) => [String(p.id || '').trim().toLowerCase(), p]));
+        const prodByCode = new Map(
+          allProducts
+            .filter((p) => p.code)
+            .map((p) => [String(p.code || '').trim().toLowerCase(), p])
         );
+
+        const collections = rawCollections
+          .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0))
+          .map((c) => {
+            const orderedIds: string[] = [];
+            const seen = new Set<string>();
+            const pushUnique = (pid?: string) => {
+              const clean = String(pid || '').trim();
+              if (!clean) return;
+              const key = clean.toLowerCase();
+              if (seen.has(key)) return;
+              seen.add(key);
+              orderedIds.push(clean);
+            };
+            // 1. Mantener el orden manual de c.productIds resolviendo id o SKU a id canónico
+            for (const rawPid of Array.isArray(c.productIds) ? c.productIds : []) {
+              const token = String(rawPid || '').trim().toLowerCase();
+              if (!token) continue;
+              const matched = prodById.get(token) || prodByCode.get(token);
+              if (matched) pushUnique(matched.id);
+              else pushUnique(rawPid);
+            }
+            // 2. Incorporar productos vinculados desde productos.extra_json
+            for (const p of allProducts) {
+              if (collectionMatchesProduct(p, c)) {
+                pushUnique(p.id);
+              }
+            }
+            return {
+              ...c,
+              isActive: c.isActive !== false,
+              productIds: orderedIds,
+            };
+          });
         res.json({ collections });
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error cargando colecciones') });
       }
     }
   );
+
+  const syncCollectionMembersToProducts = async (
+    targetColId: string,
+    targetColDoc: SiroCollection | null,
+    prevProductIds: string[],
+    nowIso: string,
+    prevColMeta?: { name?: string; slug?: string }
+  ): Promise<boolean> => {
+    const [allCollections, allProducts] = await Promise.all([
+      deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+      deps.getCollectionData('productos') as Promise<Product[]>,
+    ]);
+    const nextCollections = targetColDoc
+      ? [...allCollections.filter((c) => c.id !== targetColId), targetColDoc]
+      : allCollections.filter((c) => c.id !== targetColId);
+
+    const affectedSet = new Set<string>(
+      [
+        ...prevProductIds,
+        ...(targetColDoc?.productIds || []),
+      ]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const matchTokens = new Set<string>(
+      [
+        targetColId,
+        targetColDoc?.name,
+        targetColDoc?.slug,
+        prevColMeta?.name,
+        prevColMeta?.slug,
+      ]
+        .map((x) => String(x || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    let updatedAny = false;
+    for (const p of allProducts) {
+      const pidLower = String(p.id || '').trim().toLowerCase();
+      const codeLower = String(p.code || '').trim().toLowerCase();
+      const matchesTarget =
+        affectedSet.has(pidLower) ||
+        (codeLower && affectedSet.has(codeLower)) ||
+        (Array.isArray(p.collectionIds) &&
+          p.collectionIds.some((id) => matchTokens.has(String(id || '').trim().toLowerCase()))) ||
+        (Array.isArray(p.collections) &&
+          p.collections.some((name) => matchTokens.has(String(name || '').trim().toLowerCase()))) ||
+        Boolean(p.collection && matchTokens.has(String(p.collection).trim().toLowerCase()));
+
+      if (!matchesTarget) continue;
+
+      const resolved = resolveProductCollections(
+        {
+          ...p,
+          collectionIds: Array.isArray(p.collectionIds)
+            ? p.collectionIds.filter((cid) => !matchTokens.has(String(cid || '').trim().toLowerCase()))
+            : [],
+          collections: Array.isArray(p.collections)
+            ? p.collections.filter((cn) => !matchTokens.has(String(cn || '').trim().toLowerCase()))
+            : [],
+          collection:
+            p.collection && matchTokens.has(String(p.collection).trim().toLowerCase())
+              ? ''
+              : p.collection,
+        },
+        nextCollections
+      );
+
+      const prevIds = Array.isArray(p.collectionIds) ? p.collectionIds : [];
+      const prevNames = Array.isArray(p.collections) ? p.collections : p.collection ? [p.collection] : [];
+      const idsChanged =
+        prevIds.length !== resolved.collectionIds.length ||
+        prevIds.some((x, i) => x !== resolved.collectionIds[i]);
+      const namesChanged =
+        prevNames.length !== resolved.collectionNames.length ||
+        prevNames.some((x, i) => x !== resolved.collectionNames[i]);
+      const primaryChanged = (p.collection || '') !== (resolved.collectionNames[0] || '');
+
+      if (idsChanged || namesChanged || primaryChanged) {
+        updatedAny = true;
+        await deps.setDocResilient(
+          'productos',
+          p.id,
+          {
+            ...p,
+            collection: resolved.collectionNames[0] || '',
+            collections: resolved.collectionNames,
+            collectionIds: resolved.collectionIds,
+            updatedAt: nowIso,
+          },
+          false
+        );
+      }
+    }
+    return updatedAny;
+  };
 
   router.post(
     '/siro/collections',
@@ -1682,7 +1887,11 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           updatedAt: nowIso,
         };
         await deps.setDocResilient('siro_collections', id, colDoc, false);
+        const productsChanged = await syncCollectionMembersToProducts(id, colDoc, [], nowIso);
         emitRealtime('collections', 'created', id, req.user?.email, colDoc.name);
+        if (productsChanged) {
+          emitRealtime('products', 'updated', id, req.user?.email, colDoc.name);
+        }
         res.status(201).json(colDoc);
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando colección') });
@@ -1735,6 +1944,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         const existing = (await deps.getDocResilient('siro_collections', id)) as SiroCollection | null;
         if (!existing) return res.status(404).json({ error: 'Colección no encontrada.' });
         const b = sanitizeInputValueDeep(req.body || {});
+        const nowIso = new Date().toISOString();
+        const prevProductIds = Array.isArray(existing.productIds) ? [...existing.productIds] : [];
         const updated: SiroCollection = {
           ...existing,
           name: b.name !== undefined ? sanitizePlainText(b.name, 140) : existing.name,
@@ -1749,10 +1960,20 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             : existing.productIds,
           visualConfig:
             b.visualConfig && typeof b.visualConfig === 'object' ? b.visualConfig : existing.visualConfig,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         await deps.setDocResilient('siro_collections', id, updated, false);
+        const productsChanged = await syncCollectionMembersToProducts(
+          id,
+          updated,
+          prevProductIds,
+          nowIso,
+          { name: existing.name, slug: existing.slug }
+        );
         emitRealtime('collections', 'updated', id, req.user?.email, updated.name);
+        if (productsChanged) {
+          emitRealtime('products', 'updated', id, req.user?.email, updated.name);
+        }
         res.json(updated);
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando colección') });
@@ -1767,8 +1988,19 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     async (req: AuthRequest, res) => {
       try {
         const id = String(req.params.id);
+        const existing = (await deps.getDocResilient('siro_collections', id)) as SiroCollection | null;
         await deps.deleteDocResilient('siro_collections', id);
+        const productsChanged = await syncCollectionMembersToProducts(
+          id,
+          null,
+          Array.isArray(existing?.productIds) ? existing.productIds : [],
+          new Date().toISOString(),
+          existing ? { name: existing.name, slug: existing.slug } : undefined
+        );
         emitRealtime('collections', 'deleted', id, req.user?.email);
+        if (productsChanged) {
+          emitRealtime('products', 'updated', id, req.user?.email);
+        }
         res.json({ ok: true, id });
       } catch (e: any) {
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando colección') });
@@ -2645,12 +2877,14 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         deps.getCollectionData('productos') as Promise<Product[]>,
         deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
       ]);
+      const activeCollections = collections.filter((c) => c.isActive !== false);
+      const colSlugById = new Map(activeCollections.map((c) => [c.id.toLowerCase(), String(c.slug || '').toLowerCase()]));
       const categoryFilter = String(req.query.category || '').trim().toLowerCase();
       const collectionFilter = String(req.query.collection || '').trim().toLowerCase();
       const tagFilter = String(req.query.tag || '').trim().toLowerCase();
       const published = products
         .filter((p) => resolveEffectiveCatalogStatus(p) === 'publicado')
-        .map((p) => formatCatalogPublicProduct(p, collections))
+        .map((p) => formatCatalogPublicProduct(p, activeCollections))
         .filter((p) =>
           !categoryFilter
             ? true
@@ -2659,8 +2893,13 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         .filter((p) =>
           !collectionFilter
             ? true
-            : p.collections.some((c) => c.toLowerCase() === collectionFilter) ||
-              p.collectionIds.some((cid) => cid.toLowerCase() === collectionFilter)
+            : (p.collection && p.collection.toLowerCase() === collectionFilter) ||
+              p.collections.some((c) => c.toLowerCase() === collectionFilter) ||
+              p.collectionIds.some(
+                (cid) =>
+                  cid.toLowerCase() === collectionFilter ||
+                  colSlugById.get(cid.toLowerCase()) === collectionFilter
+              )
         )
         .filter((p) =>
           !tagFilter ? true : p.tags.some((t) => t.toLowerCase() === tagFilter)
@@ -2682,7 +2921,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
       if (!product || resolveEffectiveCatalogStatus(product) !== 'publicado') {
         return res.status(404).json({ error: 'Producto no disponible en el catálogo público.' });
       }
-      res.json({ product: formatCatalogPublicProduct(product, collections) });
+      const activeCollections = collections.filter((c) => c.isActive !== false);
+      res.json({ product: formatCatalogPublicProduct(product, activeCollections) });
     } catch (e: any) {
       res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo detalle de perfume') });
     }
@@ -2695,11 +2935,43 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
         deps.getCollectionData('productos') as Promise<Product[]>,
       ]);
-      const prodMap = new Map(products.map((p) => [p.id, p]));
-      const active = collections
-        .filter((c) => c.isActive)
-        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0))
-        .map((c) => ({
+      const activeCollections = collections
+        .filter((c) => c.isActive !== false)
+        .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
+      const publishedProducts = products.filter((p) => resolveEffectiveCatalogStatus(p) === 'publicado');
+      const prodById = new Map(publishedProducts.map((p) => [String(p.id || '').trim().toLowerCase(), p]));
+      const prodByCode = new Map(
+        publishedProducts
+          .filter((p) => p.code)
+          .map((p) => [String(p.code || '').trim().toLowerCase(), p])
+      );
+
+      const active = activeCollections.map((c) => {
+        const ordered: Product[] = [];
+        const seenIds = new Set<string>();
+        const pushUnique = (p?: Product) => {
+          if (!p) return;
+          const key = String(p.id || '');
+          if (!key || seenIds.has(key)) return;
+          seenIds.add(key);
+          ordered.push(p);
+        };
+
+        // 1. Mantener el orden manual definido en c.productIds (soporta id o código)
+        for (const rawPid of c.productIds || []) {
+          const token = String(rawPid || '').trim().toLowerCase();
+          if (!token) continue;
+          pushUnique(prodById.get(token) || prodByCode.get(token));
+        }
+
+        // 2. Incluir automáticamente productos publicados enlazados desde extra_json
+        for (const p of publishedProducts) {
+          if (collectionMatchesProduct(p, c)) {
+            pushUnique(p);
+          }
+        }
+
+        return {
           id: c.id,
           name: c.name,
           slug: c.slug,
@@ -2708,11 +2980,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           category: c.category || null,
           displayOrder: c.displayOrder,
           visualConfig: c.visualConfig || {},
-          products: (c.productIds || [])
-            .map((pid) => prodMap.get(pid))
-            .filter((p): p is Product => Boolean(p && resolveEffectiveCatalogStatus(p) === 'publicado'))
-            .map((p) => formatCatalogPublicProduct(p, collections)),
-        }));
+          products: ordered.map((p) => formatCatalogPublicProduct(p, activeCollections)),
+        };
+      });
       res.json({ collections: active, count: active.length });
     } catch (e: any) {
       res.status(500).json({ error: safeServerErrorMessage(e, 'Error obteniendo colecciones públicas') });
@@ -2723,7 +2993,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     if (!checkCatalogApiKey(req, res)) return;
     try {
       const categories = ((await deps.getCollectionData('siro_categories')) as SiroCategory[])
-        .filter((c) => c.isActive)
+        .filter((c) => c.isActive !== false)
         .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
       res.json({ categories });
     } catch (e: any) {
@@ -2735,7 +3005,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     if (!checkCatalogApiKey(req, res)) return;
     try {
       const attributes = ((await deps.getCollectionData('siro_attributes')) as SiroAttribute[])
-        .filter((a) => a.isActive)
+        .filter((a) => a.isActive !== false)
         .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0));
       res.json({ attributes });
     } catch (e: any) {
