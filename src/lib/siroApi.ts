@@ -34,7 +34,10 @@ export async function siroApiFetch<T = any>(
     const errMsg =
       (parsed && typeof parsed.error === 'string' && parsed.error.trim()) ||
       `Error HTTP ${res.status} en ${url}`;
-    throw new Error(errMsg);
+    const err: any = new Error(errMsg);
+    err.status = res.status;
+    err.data = parsed;
+    throw err;
   }
 
   return (parsed !== null ? parsed : text) as T;

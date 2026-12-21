@@ -1936,14 +1936,14 @@ export async function readRelationalDoc(
     rows = res.rows || [];
   } else if (cfg.hasNumericId) {
     const res = await ex.query(
-      `SELECT * FROM public.${cfg.table} WHERE ${cfg.keyCol} = $1 OR id::text = $1 LIMIT 1`,
-      [docId]
+      `SELECT * FROM public.${cfg.table} WHERE TRIM(COALESCE(${cfg.keyCol}, '')) = $1 OR id::text = $1 LIMIT 1`,
+      [String(docId || '').trim()]
     );
     rows = res.rows || [];
   } else {
     const res = await ex.query(
-      `SELECT * FROM public.${cfg.table} WHERE ${cfg.keyCol} = $1 LIMIT 1`,
-      [docId]
+      `SELECT * FROM public.${cfg.table} WHERE TRIM(COALESCE(${cfg.keyCol}, '')) = $1 LIMIT 1`,
+      [String(docId || '').trim()]
     );
     rows = res.rows || [];
   }
@@ -1999,15 +1999,29 @@ async function attachExtraJson(
   }
   if (cfg.hasNumericId) {
     await ex.query(
-      `UPDATE public.${cfg.table} SET extra_json = $2::jsonb WHERE ${cfg.keyCol} = $1 OR id::text = $1`,
-      [docId, payload]
+      `UPDATE public.${cfg.table} SET extra_json = $2::jsonb WHERE TRIM(COALESCE(${cfg.keyCol}, '')) = $1 OR id::text = $1`,
+      [String(docId || '').trim(), payload]
     );
     return;
   }
   await ex.query(
-    `UPDATE public.${cfg.table} SET extra_json = $2::jsonb WHERE ${cfg.keyCol} = $1`,
-    [docId, payload]
+    `UPDATE public.${cfg.table} SET extra_json = $2::jsonb WHERE TRIM(COALESCE(${cfg.keyCol}, '')) = $1`,
+    [String(docId || '').trim(), payload]
   );
+}
+
+export async function readRelationalProductByCode(
+  ex: PgExecutorLike,
+  code: string
+): Promise<Record<string, any> | null> {
+  const cleanCode = String(code || '').trim();
+  if (!cleanCode) return null;
+  const res = await ex.query(
+    `SELECT * FROM public.productos WHERE LOWER(TRIM(codigo)) = LOWER(TRIM($1)) ORDER BY id ASC LIMIT 1`,
+    [cleanCode]
+  );
+  if (!res.rows || res.rows.length === 0) return null;
+  return hydrateProducto(res.rows[0]);
 }
 
 export async function writeRelationalDoc(

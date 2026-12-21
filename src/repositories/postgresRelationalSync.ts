@@ -94,11 +94,17 @@ async function resolveProductoId(ex: PgExecutorLike, prodId: any, prodCode: any)
   const sid = toNullableStr(prodId);
   const code = toNullableStr(prodCode);
   if (sid) {
-    const r = await ex.query(`SELECT id FROM public.productos WHERE source_id = $1 LIMIT 1`, [sid]);
+    const r = await ex.query(
+      `SELECT id FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1 ORDER BY id ASC LIMIT 1`,
+      [sid]
+    );
     if (r.rows?.[0]?.id) return Number(r.rows[0].id);
   }
   if (code) {
-    const r = await ex.query(`SELECT id FROM public.productos WHERE codigo = $1 LIMIT 1`, [code]);
+    const r = await ex.query(
+      `SELECT id FROM public.productos WHERE LOWER(TRIM(codigo)) = LOWER(TRIM($1)) ORDER BY id ASC LIMIT 1`,
+      [code]
+    );
     if (r.rows?.[0]?.id) return Number(r.rows[0].id);
   }
   return null;
@@ -413,8 +419,8 @@ export async function syncDocumentToRelationalTable(
       const codigo = toStr(doc.code ?? doc.codigo, sid);
       // Resolver si ya existe por source_id o por codigo único (insensible a mayúsculas/espacios)
       const existing = await ex.query(
-        `SELECT id FROM public.productos WHERE source_id = $1 OR LOWER(TRIM(codigo)) = LOWER(TRIM($2)) ORDER BY id ASC LIMIT 1`,
-        [sid, codigo]
+        `SELECT id FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR LOWER(TRIM(codigo)) = LOWER(TRIM($2)) ORDER BY id ASC LIMIT 1`,
+        [sid.trim(), codigo]
       );
       if (existing.rows?.[0]?.id) {
         await ex.query(

@@ -536,7 +536,22 @@ export async function createAtomicWebOrder(
         for (const item of lockedProducts) {
           const { row, reqItem, prevStock, newStock, unitPrice, unitCost, lineTotal } = item;
           await client.query(
-            `UPDATE public.productos SET stock_actual = $1, updated_at = NOW() WHERE id = $2`,
+            `UPDATE public.productos
+             SET
+               stock_actual = $1,
+               updated_at = NOW(),
+               extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                 'stock', $1::numeric,
+                 'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                 'productStatus', CASE
+                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                     THEN extra_json->>'productStatus'
+                   WHEN $1::numeric <= 0
+                     THEN 'agotado'
+                   ELSE 'activo'
+                 END
+               )
+             WHERE id = $2`,
             [newStock, row.id]
           );
 

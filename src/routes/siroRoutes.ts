@@ -586,6 +586,217 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   router.get('/catalog/v1/media/:id', serveBinaryMedia);
   router.get('/siro/media/:id', serveBinaryMedia);
 
+  const buildProductFkDiagnostics = async (
+    targetId: string,
+    targetCode: string,
+    fkErr?: any
+  ) => {
+    const cleanId = String(targetId || '').trim();
+    const cleanCode = String(targetCode || '').trim();
+    const codeLower = cleanCode.toLowerCase();
+    const idLower = cleanId.toLowerCase();
+    const pool = deps.getPool();
+
+    const constraintName = String(
+      fkErr?.constraint ||
+        (typeof fkErr?.message === 'string'
+          ? /constraint "([^"]+)"/i.exec(fkErr.message)?.[1] || ''
+          : '')
+    ).trim();
+    const tableName = String(
+      fkErr?.table ||
+        (typeof fkErr?.message === 'string'
+          ? /on table "([^"]+)"/i.exec(fkErr.message)?.[1] || ''
+          : '')
+    ).trim();
+
+    let productNumericIds: number[] = [];
+    let blockingMovements: Array<{
+      id: string;
+      sourceId?: string;
+      type: string;
+      quantity: number;
+      concept: string;
+      reference: string;
+      bodega: string;
+      date: string;
+      productCode: string;
+      productName: string;
+      linkedByFk: boolean;
+    }> = [];
+    let totalBlockingMovements = 0;
+    const blockingOtherCounts = { ajustes: 0, ventas: 0, compras: 0 };
+
+    if (pool) {
+      try {
+        const prodMatch = await pool.query(
+          `SELECT id, source_id, codigo FROM public.productos
+           WHERE ($1 <> '' AND (TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1))
+              OR ($2 <> '' AND LOWER(TRIM(codigo)) = LOWER($2))`,
+          [cleanId, cleanCode]
+        );
+        productNumericIds = (prodMatch.rows || [])
+          .map((r: any) => Number(r.id))
+          .filter((n: number) => Number.isFinite(n));
+      } catch {
+        productNumericIds = [];
+      }
+
+      try {
+        if (productNumericIds.length > 0 || cleanCode) {
+          const movRes = await pool.query(
+            `SELECT id, source_id, producto_id, producto_codigo, producto_nombre, tipo, cantidad, concepto, referencia, bodega_nombre, fecha
+             FROM public.movimientos_inventario
+             WHERE ($1::int[] IS NOT NULL AND cardinality($1::int[]) > 0 AND producto_id = ANY($1::int[]))
+                OR ($2 <> '' AND LOWER(TRIM(COALESCE(producto_codigo, ''))) = LOWER($2))
+             ORDER BY fecha DESC NULLS LAST, id DESC
+             LIMIT 30`,
+            [productNumericIds.length > 0 ? productNumericIds : null, cleanCode]
+          );
+          const countRes = await pool.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.movimientos_inventario
+             WHERE ($1::int[] IS NOT NULL AND cardinality($1::int[]) > 0 AND producto_id = ANY($1::int[]))
+                OR ($2 <> '' AND LOWER(TRIM(COALESCE(producto_codigo, ''))) = LOWER($2))`,
+            [productNumericIds.length > 0 ? productNumericIds : null, cleanCode]
+          );
+          totalBlockingMovements = Number(countRes.rows?.[0]?.cnt || (movRes.rows || []).length);
+          const idSet = new Set(productNumericIds);
+          blockingMovements = (movRes.rows || []).map((r: any) => ({
+            id: String(r.source_id || r.id),
+            sourceId: r.source_id ? String(r.source_id) : undefined,
+            type: String(r.tipo || 'movimiento'),
+            quantity: Number(r.cantidad || 0),
+            concept: String(r.concepto || ''),
+            reference: String(r.referencia || ''),
+            bodega: String(r.bodega_nombre || ''),
+            date: r.fecha ? new Date(r.fecha).toISOString() : '',
+            productCode: String(r.producto_codigo || ''),
+            productName: String(r.producto_nombre || ''),
+            linkedByFk: r.producto_id !== null && r.producto_id !== undefined && idSet.has(Number(r.producto_id)),
+          }));
+        }
+      } catch {
+        // Fallback a lectura por colección
+      }
+
+      if (productNumericIds.length > 0) {
+        const countTable = async (table: string): Promise<number> => {
+          try {
+            const c = await pool.query(
+              `SELECT COUNT(*)::int AS cnt FROM public.${table} WHERE producto_id = ANY($1::int[])`,
+              [productNumericIds]
+            );
+            return Number(c.rows?.[0]?.cnt || 0);
+          } catch {
+            return 0;
+          }
+        };
+        blockingOtherCounts.ajustes = await countTable('ajustes_inventario');
+        blockingOtherCounts.ventas = await countTable('detalle_ventas');
+        blockingOtherCounts.compras = await countTable('detalle_compras');
+      }
+    }
+
+    if (blockingMovements.length === 0) {
+      try {
+        const allMovs = (await deps.getCollectionData('movimientos_inventario')) as InventoryMovement[];
+        const matched = allMovs.filter((m) => {
+          const mpId = String(m.productId || '').trim().toLowerCase();
+          const mpCode = String(m.productCode || '').trim().toLowerCase();
+          return (idLower && mpId === idLower) || (codeLower && mpCode === codeLower);
+        });
+        matched.sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''));
+        totalBlockingMovements = matched.length;
+        blockingMovements = matched.slice(0, 30).map((m) => ({
+          id: String(m.id || ''),
+          type: String(m.type || 'movimiento'),
+          quantity: Number(m.quantity || 0),
+          concept: String(m.concept || ''),
+          reference: String(m.reference || ''),
+          bodega: String((m as any).bodegaNombre || (m as any).bodega || m.bodegaId || ''),
+          date: String(m.date || ''),
+          productCode: String(m.productCode || ''),
+          productName: String(m.productName || ''),
+          linkedByFk: Boolean(idLower && String(m.productId || '').trim().toLowerCase() === idLower),
+        }));
+      } catch {
+        // Ignore fallback error
+      }
+    }
+
+    const otherParts: string[] = [];
+    if (blockingOtherCounts.ajustes > 0) otherParts.push(`${blockingOtherCounts.ajustes} ajuste(s)`);
+    if (blockingOtherCounts.ventas > 0) otherParts.push(`${blockingOtherCounts.ventas} línea(s) de venta`);
+    if (blockingOtherCounts.compras > 0) otherParts.push(`${blockingOtherCounts.compras} línea(s) de compra`);
+
+    const summary =
+      totalBlockingMovements > 0
+        ? `Conflicto de llave foránea${constraintName ? ` (${constraintName})` : ''}: hay ${totalBlockingMovements} movimiento(s) de inventario vinculados${otherParts.length > 0 ? ` y ${otherParts.join(', ')}` : ''}. Ajusta o desvincula esos movimientos antes de continuar.`
+        : `Conflicto de llave foránea${constraintName ? ` (${constraintName})` : ''}${tableName ? ` en la tabla "${tableName}"` : ''}${otherParts.length > 0 ? `: registros vinculados (${otherParts.join(', ')})` : ''}. Revisa los movimientos o relaciones vinculadas a este producto.`;
+
+    const resolutionGuide = [
+      totalBlockingMovements > 0
+        ? 'Revisa la lista de movimientos de inventario vinculados y ajusta o elimina únicamente los registros de prueba o duplicados.'
+        : 'Verifica en Supabase qué fila externa referencia el id numérico de este producto.',
+      'Para conservar el historial sin bloqueos al editar o eliminar perfumes, aplica ON DELETE SET NULL en movimientos_inventario, ajustes_inventario, detalle_ventas y detalle_compras.',
+      'Si el producto solo debe ocultarse del catálogo sin tocar el kardex, usa la opción "Archivar".',
+    ];
+
+    return {
+      error: summary,
+      code: 'FK_CONSTRAINT_CONFLICT',
+      constraint: constraintName || undefined,
+      table: tableName || undefined,
+      productId: cleanId,
+      productCode: cleanCode,
+      productNumericIds,
+      totalBlockingMovements,
+      blockingMovements,
+      blockingOtherCounts,
+      resolutionGuide,
+    };
+  };
+
+  router.get(
+    '/siro/products/:id/fk-diagnostics',
+    requireAuth,
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['inventario.ver', 'productos.ver', 'productos.editar', 'productos.eliminar', 'inventario.crear']
+    ),
+    async (req: AuthRequest, res) => {
+      try {
+        const rawParam = String(req.params.id || '').trim();
+        let id = rawParam;
+        try {
+          id = decodeURIComponent(rawParam).trim();
+        } catch {
+          id = rawParam;
+        }
+        const queryCode = String(req.query?.code || '').trim();
+        let existingProd: Product | null = null;
+        if (id && /^[a-zA-Z0-9._-]+$/.test(id) && !id.includes('..')) {
+          existingProd = (await deps.getDocResilient('productos', id)) as Product | null;
+        }
+        if (!existingProd && id) {
+          const allProds = (await deps.getCollectionData('productos')) as Product[];
+          existingProd =
+            allProds.find((p) => String(p.id || '').trim().toLowerCase() === id.toLowerCase()) ||
+            allProds.find((p) => String(p.code || '').trim().toLowerCase() === id.toLowerCase()) ||
+            null;
+        }
+        const diag = await buildProductFkDiagnostics(
+          String(existingProd?.id || id),
+          String(existingProd?.code || queryCode)
+        );
+        res.json(diag);
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error analizando referencias de llave foránea') });
+      }
+    }
+  );
+
   router.post(
     '/siro/products',
     requireAuth,
@@ -700,23 +911,31 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
 
         if (stock > 0) {
           const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-          await deps.setDocResilient('movimientos_inventario', movId, {
-            id: movId,
-            productId: id,
-            productCode: code,
-            productName: name,
-            type: 'entrada',
-            quantity: stock,
-            previousStock: 0,
-            newStock: stock,
-            unitCost: cost,
-            totalValue: Number((stock * cost).toFixed(2)),
-            concept: 'Registro inicial de producto',
-            reference: code,
-            bodega: productDoc.bodega,
-            user: req.user?.email || 'ADMIN',
-            date: nowIso,
-          });
+          try {
+            await deps.setDocResilient('movimientos_inventario', movId, {
+              id: movId,
+              productId: id,
+              productCode: code,
+              productName: name,
+              type: 'entrada',
+              quantity: stock,
+              previousStock: 0,
+              newStock: stock,
+              unitCost: cost,
+              totalValue: Number((stock * cost).toFixed(2)),
+              concept: 'Registro inicial de producto',
+              reference: code,
+              bodega: productDoc.bodega,
+              user: req.user?.email || 'ADMIN',
+              date: nowIso,
+            });
+          } catch (movErr: any) {
+            if (String(movErr?.code || '') === '23503') {
+              const diag = await buildProductFkDiagnostics(id, code, movErr);
+              return res.status(409).json(diag);
+            }
+            throw movErr;
+          }
         }
 
         await deps.recordAudit({
@@ -731,6 +950,15 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         emitRealtime('products', 'created', id, req.user?.email, name);
         res.status(201).json(productDoc);
       } catch (e: any) {
+        if (String(e?.code || '') === '23503') {
+          const reqBody = req.body || {};
+          const diag = await buildProductFkDiagnostics(
+            String(reqBody.id || ''),
+            String(reqBody.code || reqBody.codigo || ''),
+            e
+          );
+          return res.status(409).json(diag);
+        }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando producto') });
       }
     }
@@ -903,6 +1131,12 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           ...(hasCollectionUpdate ? { collectionIds: syncedCollectionIds } : {}),
         });
       } catch (e: any) {
+        if (String(e?.code || '') === '23503') {
+          const reqId = String(req.params.id || '').trim();
+          const reqCode = String(req.body?.code || req.body?.codigo || '').trim();
+          const diag = await buildProductFkDiagnostics(reqId, reqCode, e);
+          return res.status(409).json(diag);
+        }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando producto') });
       }
     }
@@ -1104,10 +1338,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         res.json({ ok: true, id: canonicalId });
       } catch (e: any) {
         if (String(e?.code || '') === '23503') {
-          return res.status(409).json({
-            error:
-              'No se pudo eliminar el producto porque está referenciado en otros registros de la base de datos. Usa la opción "Archivar" para conservar el historial.',
-          });
+          const reqId = String(req.params.id || '').trim();
+          const diag = await buildProductFkDiagnostics(reqId, '', e);
+          return res.status(409).json(diag);
         }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando producto') });
       }
@@ -1691,8 +1924,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             try {
               await client.query('BEGIN');
               const rowRes = await client.query(
-                `SELECT id, stock_actual FROM public.productos WHERE source_id = $1 OR id::text = $1 FOR UPDATE LIMIT 1`,
-                [productId]
+                `SELECT id, stock_actual FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR id::text = $1 OR ($2 <> '' AND LOWER(TRIM(codigo)) = LOWER($2)) FOR UPDATE LIMIT 1`,
+                [String(productId).trim(), String(product.code || '').trim()]
               );
               if (rowRes.rows?.[0]) {
                 const dbStock = Number(rowRes.rows[0].stock_actual || 0);
@@ -1705,9 +1938,27 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
                     : isDecrement
                     ? Number((dbStock - quantity).toFixed(2))
                     : dbStock;
+                const resolvedBodega = targetSpace || product.bodega || 'Bodega Principal';
                 await client.query(
-                  `UPDATE public.productos SET stock_actual = $1, bodega = $2, updated_at = NOW() WHERE id = $3`,
-                  [dbNext, targetSpace || product.bodega || 'Bodega Principal', rowRes.rows[0].id]
+                  `UPDATE public.productos
+                   SET
+                     stock_actual = $1,
+                     bodega = $2,
+                     updated_at = NOW(),
+                     extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                       'stock', $1::numeric,
+                       'bodega', $2::text,
+                       'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                       'productStatus', CASE
+                         WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN extra_json->>'productStatus'
+                         WHEN $1::numeric <= 0
+                           THEN 'agotado'
+                         ELSE 'activo'
+                       END
+                     )
+                   WHERE id = $3`,
+                  [dbNext, resolvedBodega, rowRes.rows[0].id]
                 );
                 nextStock = dbNext;
               }

@@ -145,7 +145,7 @@ import { initializeDatabaseSchemaAndSeed } from './src/db/initDb';
 import { generateSqliteBinary, generateSqlScript } from './src/lib/sqliteExport';
 import { createPool, isPostgresConfigured, closePool } from './src/db/index';
 import { createSiroRouter } from './src/routes/siroRoutes';
-import { attachRealtimeWebSocket, closeRealtimeWebSocket } from './src/services/realtimeHub';
+import { attachRealtimeWebSocket, closeRealtimeWebSocket, broadcastSiroEvent } from './src/services/realtimeHub';
 
 // Versión exclusiva Cuota Fija sin Catálogo de Cuentas
 const CATALOGO_LIMPIO_FLAG_PATH = path.join(process.cwd(), 'data', 'catalogo_limpio.flag');
@@ -1371,8 +1371,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
   // =========================================================================
   const SYNC_COLLECTION_ACL: Record<string, { read: string[]; write: string[] }> = {
     productos: {
-      read: ['inventario.ver', 'ventas.ver', 'compras.ver', 'dashboard.ver'],
-      write: ['inventario.crear', 'inventario.ajustes', 'inventario.costos', 'ventas.crear', 'ventas.anular', 'compras.crear', 'compras.anular']
+      read: ['inventario.ver', 'ventas.ver', 'compras.ver', 'dashboard.ver', 'productos.ver'],
+      write: ['inventario.crear', 'inventario.ajustes', 'inventario.costos', 'productos.crear', 'productos.editar', 'productos.eliminar', 'ventas.crear', 'ventas.anular', 'compras.crear', 'compras.anular']
     },
     clientes: {
       read: ['clientes.ver', 'ventas.ver', 'cuentas_por_cobrar.ver'],
@@ -1785,6 +1785,37 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
       });
       if (touchPushAlerts && syncedIds.length > 0) {
         triggerBackgroundPushScan();
+      }
+
+      if (syncedIds.length > 0) {
+        const syncedSet = new Set(syncedIds);
+        const touchedDomains = new Set<string>();
+        for (const m of rawMutations) {
+          const idKey = String(m?.id || '');
+          if (idKey && !syncedSet.has(idKey)) continue;
+          const col = String(m?.collectionName || '').trim();
+          if (col === 'productos' || col === 'items') {
+            touchedDomains.add('products');
+            touchedDomains.add('inventory');
+          } else if (col === 'bodegas') {
+            touchedDomains.add('spaces');
+          } else if (col === 'siro_collections') {
+            touchedDomains.add('collections');
+          } else if (col === 'siro_attributes') {
+            touchedDomains.add('attributes');
+          } else if (col === 'siro_categories') {
+            touchedDomains.add('categories');
+          } else if (col === 'siro_club_prizes' || col === 'siro_club_codes') {
+            touchedDomains.add('siro_club');
+          }
+        }
+        for (const domain of touchedDomains) {
+          broadcastSiroEvent({
+            domain: domain as any,
+            action: 'sync_batch',
+            actor: req.user?.email || 'system',
+          });
+        }
       }
 
       res.json({
@@ -5467,6 +5498,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
       // ==========================================
       // INTEGRACIÓN ATÓMICA DE DOCUMENTO ORIGEN, INVENTARIO, CAJA Y BANCO
       // ==========================================
+      let touchedProductsInTx = false;
       if (origTipo && origDoc) {
         const tipo = origTipo;
         const doc = origDoc;
@@ -5546,8 +5578,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
               const pCode = String(item.code || item.codigo || item.productId || '');
               const pSourceId = String(item.productId || item.id || '');
               const prodRes = await client.query(
-                'SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE id = $1 OR source_id = $2 OR LOWER(TRIM(codigo)) = LOWER(TRIM($3)) FOR UPDATE',
-                [pIdNum, pSourceId, pCode]
+                "SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE id = $1 OR TRIM(COALESCE(source_id, '')) = $2 OR LOWER(TRIM(codigo)) = LOWER(TRIM($3)) FOR UPDATE",
+                [pIdNum, pSourceId.trim(), pCode]
               );
               if (prodRes.rows.length > 0) {
                 const targetProdId = prodRes.rows[0].id;
@@ -5595,7 +5627,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                   [targetProdId, prodCodigo, prodNombre, qty, stockActual, Math.max(0, stockActual - qty), unitCostAplicado, totalCostoAplicado, ventaConcepto, ventaNum || resolvedNumeroAsiento, doc.bodegaNombre || 'Bodega Principal', fechaAsiento, invSrcId, extraMovJson]
                 );
                 if ((invIns.rowCount ?? 0) > 0) {
-                  await client.query('UPDATE productos SET stock_actual = stock_actual - $1 WHERE id = $2', [qty, targetProdId]);
+                  await client.query(
+                    `UPDATE public.productos
+                     SET
+                       stock_actual = COALESCE(stock_actual, 0) - $1,
+                       updated_at = NOW(),
+                       extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                         'stock', COALESCE(stock_actual, 0) - $1,
+                         'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                         'productStatus', CASE
+                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN extra_json->>'productStatus'
+                           WHEN COALESCE(stock_actual, 0) - $1 <= 0
+                             THEN 'agotado'
+                           ELSE 'activo'
+                         END
+                       )
+                     WHERE id = $2`,
+                    [qty, targetProdId]
+                  );
+                  touchedProductsInTx = true;
                 }
               }
             }
@@ -5710,8 +5761,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
               const pCode = String(item.code || item.codigo || item.productId || '');
               const pSourceId = String(item.productId || item.id || '');
               const prodRes = await client.query(
-                'SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE id = $1 OR source_id = $2 OR LOWER(TRIM(codigo)) = LOWER(TRIM($3)) FOR UPDATE',
-                [pIdNum, pSourceId, pCode]
+                "SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE id = $1 OR TRIM(COALESCE(source_id, '')) = $2 OR LOWER(TRIM(codigo)) = LOWER(TRIM($3)) FOR UPDATE",
+                [pIdNum, pSourceId.trim(), pCode]
               );
               if (prodRes.rows.length > 0) {
                 const targetProdId = prodRes.rows[0].id;
@@ -5738,7 +5789,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                   [targetProdId, prodCodigo, prodNombre, qty, stockActual, stockActual + qty, unitCost, Number((qty * unitCost).toFixed(2)), compraConcepto, compraNum || resolvedNumeroAsiento, doc.bodega || 'Bodega Principal', fechaAsiento, invSrcId, extraMovJson]
                 );
                 if ((invIns.rowCount ?? 0) > 0) {
-                  await client.query('UPDATE productos SET stock_actual = stock_actual + $1 WHERE id = $2', [qty, targetProdId]);
+                  await client.query(
+                    `UPDATE public.productos
+                     SET
+                       stock_actual = COALESCE(stock_actual, 0) + $1,
+                       updated_at = NOW(),
+                       extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                         'stock', COALESCE(stock_actual, 0) + $1,
+                         'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                         'productStatus', CASE
+                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN extra_json->>'productStatus'
+                           WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                             THEN 'agotado'
+                           ELSE 'activo'
+                         END
+                       )
+                     WHERE id = $2`,
+                    [qty, targetProdId]
+                  );
+                  touchedProductsInTx = true;
                 }
               }
             }
@@ -5851,7 +5921,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
               const cost = Number(item.cost || item.costoUnitario || 0);
               if (qty > 0) {
                 const pSourceId = String(item.productId || item.id || '');
-                const prodRes = await client.query('SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE source_id = $1 OR LOWER(TRIM(codigo)) = LOWER(TRIM($2)) OR id = $3 FOR UPDATE', [pSourceId, String(item.code || item.productId || ''), parseInt(item.productId || '0', 10) || 0]);
+                const prodRes = await client.query(
+                  "SELECT id, source_id, codigo, nombre, stock_actual FROM productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR LOWER(TRIM(codigo)) = LOWER(TRIM($2)) OR id = $3 FOR UPDATE",
+                  [pSourceId.trim(), String(item.code || item.productId || ''), parseInt(item.productId || '0', 10) || 0]
+                );
                 if (prodRes.rows.length > 0) {
                   const pId = prodRes.rows[0].id;
                   const prodSourceId = prodRes.rows[0].source_id || String(pId);
@@ -5876,7 +5949,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                     [pId, prodCodigo, prodNombre, qty, stockActual, stockActual + qty, cost, Number((qty * cost).toFixed(2)), ncConcepto, doc.number || resolvedNumeroAsiento, fechaAsiento, invSrcId, extraMovJson]
                   );
                   if ((invIns.rowCount ?? 0) > 0) {
-                    await client.query('UPDATE productos SET stock_actual = stock_actual + $1 WHERE id = $2', [qty, pId]);
+                    await client.query(
+                      `UPDATE public.productos
+                       SET
+                         stock_actual = COALESCE(stock_actual, 0) + $1,
+                         updated_at = NOW(),
+                         extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                           'stock', COALESCE(stock_actual, 0) + $1,
+                           'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                           'productStatus', CASE
+                             WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                               THEN extra_json->>'productStatus'
+                             WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                               THEN 'agotado'
+                             ELSE 'activo'
+                           END
+                         )
+                       WHERE id = $2`,
+                      [qty, pId]
+                    );
+                    touchedProductsInTx = true;
                   }
                 }
               }
@@ -5924,7 +6016,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                   [pId, qty, unitCost, Number((qty * unitCost).toFixed(2)), doc.motivo || resolvedNumeroAsiento, invSrcId]
                 );
                 if ((invIns.rowCount ?? 0) > 0) {
-                  await client.query('UPDATE productos SET stock_actual = stock_actual - $1 WHERE id = $2', [qty, pId]);
+                  await client.query(
+                    `UPDATE public.productos
+                     SET
+                       stock_actual = COALESCE(stock_actual, 0) - $1,
+                       updated_at = NOW(),
+                       extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                         'stock', COALESCE(stock_actual, 0) - $1,
+                         'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                         'productStatus', CASE
+                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN extra_json->>'productStatus'
+                           WHEN COALESCE(stock_actual, 0) - $1 <= 0
+                             THEN 'agotado'
+                           ELSE 'activo'
+                         END
+                       )
+                     WHERE id = $2`,
+                    [qty, pId]
+                  );
+                  touchedProductsInTx = true;
                 }
               } else {
                 const invIns = await client.query(
@@ -5934,7 +6045,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                   [pId, qty, unitCost, Number((qty * unitCost).toFixed(2)), doc.motivo || resolvedNumeroAsiento, invSrcId]
                 );
                 if ((invIns.rowCount ?? 0) > 0) {
-                  await client.query('UPDATE productos SET stock_actual = stock_actual + $1 WHERE id = $2', [qty, pId]);
+                  await client.query(
+                    `UPDATE public.productos
+                     SET
+                       stock_actual = COALESCE(stock_actual, 0) + $1,
+                       updated_at = NOW(),
+                       extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                         'stock', COALESCE(stock_actual, 0) + $1,
+                         'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                         'productStatus', CASE
+                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN extra_json->>'productStatus'
+                           WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                             THEN 'agotado'
+                           ELSE 'activo'
+                         END
+                       )
+                     WHERE id = $2`,
+                    [qty, pId]
+                  );
+                  touchedProductsInTx = true;
                 }
               }
             }
@@ -6033,6 +6163,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
       }
 
       await client.query('COMMIT');
+      if (touchedProductsInTx) {
+        const txActor = req.user?.email || 'system';
+        broadcastSiroEvent({ domain: 'products', action: 'stock_updated', actor: txActor, summary: String(origTipo || 'OPERACION') });
+        broadcastSiroEvent({ domain: 'inventory', action: 'stock_updated', actor: txActor, summary: String(origTipo || 'OPERACION') });
+      }
       memoryAsientos.unshift(asientoDoc);
       res.status(200).json(asientoDoc);
     } catch (e: any) {

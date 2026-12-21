@@ -4,6 +4,7 @@ import {
   isRelationalCollection,
   readRelationalCollection,
   readRelationalDoc,
+  readRelationalProductByCode,
   writeRelationalDoc,
   deleteRelationalDoc,
   clearRelationalCollection,
@@ -58,8 +59,25 @@ export class PostgresDocumentStore {
 
     let finalDoc: Record<string, any>;
     if (merge) {
-      const existing = await this.getDoc(collection, docId);
+      let existing = await this.getDoc(collection, docId);
+      if (!existing && (collection === 'productos' || collection === 'items')) {
+        const lookupCode = String(recordToSave.code ?? recordToSave.codigo ?? '').trim();
+        if (lookupCode) {
+          existing = await readRelationalProductByCode(this.pool, lookupCode);
+        }
+      }
       finalDoc = existing ? { ...existing, ...recordToSave, id: docId } : { ...recordToSave, id: docId };
+      if (
+        (collection === 'productos' || collection === 'items') &&
+        recordToSave.stock !== undefined &&
+        recordToSave.productStatus === undefined
+      ) {
+        const prevStatus = String(existing?.productStatus || '').trim().toLowerCase();
+        if (prevStatus !== 'archivado' && prevStatus !== 'borrador') {
+          const nextStockVal = Number(finalDoc.stock ?? finalDoc.stockActual ?? 0);
+          finalDoc.productStatus = Number.isFinite(nextStockVal) && nextStockVal <= 0 ? 'agotado' : 'activo';
+        }
+      }
     } else {
       finalDoc = { ...recordToSave, id: docId };
     }

@@ -42,6 +42,31 @@ import {
 type CatalogProduct = Product & { collectionIds?: string[] };
 type ModalTab = 'general' | 'olfativa' | 'imagenes' | 'catalogo' | 'vista_previa';
 
+interface ProductFkMovement {
+  id: string;
+  sourceId?: string;
+  type: string;
+  quantity: number;
+  concept: string;
+  reference: string;
+  bodega: string;
+  date: string;
+  productCode: string;
+  productName: string;
+  linkedByFk: boolean;
+}
+
+interface ProductFkDiagnostics {
+  error: string;
+  code?: string;
+  constraint?: string;
+  table?: string;
+  totalBlockingMovements: number;
+  blockingMovements: ProductFkMovement[];
+  blockingOtherCounts?: { ajustes: number; ventas: number; compras: number };
+  resolutionGuide?: string[];
+}
+
 interface SiroProductsViewProps {
   products: Product[];
   onRefreshProducts: () => void;
@@ -134,6 +159,9 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
   const [deleteTarget, setDeleteTarget] = useState<CatalogProduct | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [saveFkDiag, setSaveFkDiag] = useState<ProductFkDiagnostics | null>(null);
+  const [deleteFkDiag, setDeleteFkDiag] = useState<ProductFkDiagnostics | null>(null);
+  const [loadingFkDiag, setLoadingFkDiag] = useState(false);
 
   const [form, setForm] = useState({
     code: '',
@@ -552,6 +580,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
     }
     setSaving(true);
     setModalError(null);
+    setSaveFkDiag(null);
     setBanner(null);
     try {
       const resolvedColNames: string[] = [];
@@ -630,7 +659,23 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       await loadCatalog();
       onRefreshProducts();
     } catch (err: any) {
-      setModalError(err?.message || 'Error guardando producto.');
+      const msg = err?.message || 'Error guardando producto.';
+      setModalError(msg);
+      if (err?.data?.code === 'FK_CONSTRAINT_CONFLICT') {
+        setSaveFkDiag(err.data as ProductFkDiagnostics);
+      } else if (/foreign key|llave for[aá]nea|movimientos_inventario_producto_id_fkey|23503/i.test(msg)) {
+        const lookupId = editing?.id || form.code.trim();
+        if (lookupId) {
+          try {
+            const diag = await siroApiFetch<ProductFkDiagnostics>(
+              `/api/siro/products/${encodeURIComponent(lookupId)}/fk-diagnostics?code=${encodeURIComponent(form.code.trim())}`
+            );
+            setSaveFkDiag(diag);
+          } catch {
+            // Keep basic modal error
+          }
+        }
+      }
     } finally {
       setSaving(false);
     }
@@ -665,12 +710,27 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
     }
   };
 
+  const inspectDeleteFkDiagnostics = async (target: CatalogProduct) => {
+    setLoadingFkDiag(true);
+    try {
+      const diag = await siroApiFetch<ProductFkDiagnostics>(
+        `/api/siro/products/${encodeURIComponent(String(target.id))}/fk-diagnostics?code=${encodeURIComponent(target.code || '')}`
+      );
+      setDeleteFkDiag(diag);
+    } catch {
+      setDeleteFkDiag(null);
+    } finally {
+      setLoadingFkDiag(false);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     const targetId = String(deleteTarget.id);
     const targetName = deleteTarget.name;
     setDeleting(true);
     setDeleteError(null);
+    setDeleteFkDiag(null);
     try {
       await siroApiFetch(`/api/siro/products/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
       setServerProducts((prev) => prev.filter((item) => String(item.id) !== targetId));
@@ -685,6 +745,11 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       const msg = err?.message || 'Error eliminando producto.';
       setDeleteError(msg);
       setBanner({ type: 'error', text: msg });
+      if (err?.data?.code === 'FK_CONSTRAINT_CONFLICT') {
+        setDeleteFkDiag(err.data as ProductFkDiagnostics);
+      } else if (/foreign key|llave for[aá]nea|movimientos_inventario_producto_id_fkey|23503/i.test(msg)) {
+        await inspectDeleteFkDiagnostics(deleteTarget);
+      }
     } finally {
       setDeleting(false);
     }
@@ -1134,6 +1199,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                               type="button"
                               onClick={() => {
                                 setDeleteError(null);
+                                setDeleteFkDiag(null);
                                 setDeleteTarget(p);
                               }}
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
@@ -1244,11 +1310,70 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
               {/* Body */}
               <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
                 {modalError && (
-                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 font-medium">
-                    <span>{modalError}</span>
-                    <button type="button" onClick={() => setModalError(null)} className="cursor-pointer">
-                      <X size={13} />
-                    </button>
+                  <div className="px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 space-y-2">
+                    <div className="flex items-start justify-between gap-2 font-medium">
+                      <span>{modalError}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalError(null);
+                          setSaveFkDiag(null);
+                        }}
+                        className="cursor-pointer shrink-0"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                    {saveFkDiag && (
+                      <div className="pt-2 border-t border-rose-200/80 space-y-2 text-[11px] text-rose-900">
+                        {saveFkDiag.constraint && (
+                          <div className="font-mono text-[10px]">
+                            Restricción: <span className="font-semibold">{saveFkDiag.constraint}</span>
+                          </div>
+                        )}
+                        {saveFkDiag.blockingMovements.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="font-semibold">
+                              Movimientos de inventario a ajustar o desvincular ({saveFkDiag.totalBlockingMovements}):
+                            </div>
+                            <div className="max-h-36 overflow-y-auto divide-y divide-rose-200/60 bg-white/80 rounded-lg border border-rose-200/80">
+                              {saveFkDiag.blockingMovements.map((m) => (
+                                <div key={`${m.id}-${m.date}`} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="font-medium text-slate-900 truncate">
+                                      {m.type.toUpperCase()} ({m.quantity}) · {m.concept || m.reference || 'Sin concepto'}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-slate-500">
+                                      ID: {m.id} · {m.date ? m.date.slice(0, 10) : '—'}
+                                      {m.linkedByFk ? ' · Enlazado por FK' : ' · Coincide por código'}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>No se encontraron movimientos de inventario coincidentes para este producto.</div>
+                        )}
+                        {saveFkDiag.blockingOtherCounts &&
+                          (saveFkDiag.blockingOtherCounts.ajustes > 0 ||
+                            saveFkDiag.blockingOtherCounts.ventas > 0 ||
+                            saveFkDiag.blockingOtherCounts.compras > 0) && (
+                            <div className="text-[10px]">
+                              Otras referencias: {saveFkDiag.blockingOtherCounts.ajustes} ajuste(s),{' '}
+                              {saveFkDiag.blockingOtherCounts.ventas} línea(s) de venta,{' '}
+                              {saveFkDiag.blockingOtherCounts.compras} línea(s) de compra.
+                            </div>
+                          )}
+                        {Array.isArray(saveFkDiag.resolutionGuide) && saveFkDiag.resolutionGuide.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[10px]">
+                            {saveFkDiag.resolutionGuide.map((tip, i) => (
+                              <li key={i}>{tip}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2435,14 +2560,72 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       {/* Delete confirm */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-sm p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-950">Eliminar "{deleteTarget.name}"</h3>
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-950">Eliminar "{deleteTarget.name}"</h3>
+              <button
+                type="button"
+                onClick={() => void inspectDeleteFkDiagnostics(deleteTarget)}
+                disabled={loadingFkDiag}
+                className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {loadingFkDiag ? 'Analizando...' : 'Analizar movimientos'}
+              </button>
+            </div>
             <p className="text-xs text-slate-600">
               Si prefieres conservar el historial de ventas sin eliminarlo, usa la opción "Archivar".
             </p>
             {deleteError && (
               <div className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800 font-medium">
                 {deleteError}
+              </div>
+            )}
+            {deleteFkDiag && (
+              <div className="px-3 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-[11px] text-amber-950 space-y-2">
+                <div className="font-semibold">
+                  Diagnóstico de llave foránea
+                  {deleteFkDiag.constraint ? ` (${deleteFkDiag.constraint})` : ''}
+                </div>
+                {deleteFkDiag.blockingMovements.length > 0 ? (
+                  <div className="space-y-1">
+                    <div>
+                      Movimientos de inventario vinculados ({deleteFkDiag.totalBlockingMovements}):
+                    </div>
+                    <div className="max-h-40 overflow-y-auto divide-y divide-amber-200/70 bg-white rounded-lg border border-amber-200/80">
+                      {deleteFkDiag.blockingMovements.map((m) => (
+                        <div key={`${m.id}-${m.date}`} className="px-2.5 py-1.5">
+                          <div className="font-medium text-slate-900">
+                            {m.type.toUpperCase()} ({m.quantity}) · {m.concept || m.reference || 'Sin concepto'}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500">
+                            ID: {m.id} · {m.date ? m.date.slice(0, 10) : '—'}
+                            {m.bodega ? ` · ${m.bodega}` : ''}
+                            {m.linkedByFk ? ' · Enlazado por FK' : ' · Coincide por código'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div>No hay movimientos de inventario bloqueando este producto.</div>
+                )}
+                {deleteFkDiag.blockingOtherCounts &&
+                  (deleteFkDiag.blockingOtherCounts.ajustes > 0 ||
+                    deleteFkDiag.blockingOtherCounts.ventas > 0 ||
+                    deleteFkDiag.blockingOtherCounts.compras > 0) && (
+                    <div className="text-[10px]">
+                      Otras referencias: {deleteFkDiag.blockingOtherCounts.ajustes} ajuste(s),{' '}
+                      {deleteFkDiag.blockingOtherCounts.ventas} línea(s) de venta,{' '}
+                      {deleteFkDiag.blockingOtherCounts.compras} línea(s) de compra.
+                    </div>
+                  )}
+                {Array.isArray(deleteFkDiag.resolutionGuide) && deleteFkDiag.resolutionGuide.length > 0 && (
+                  <ul className="list-disc pl-4 space-y-0.5 text-[10px]">
+                    {deleteFkDiag.resolutionGuide.map((tip, i) => (
+                      <li key={i}>{tip}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
             <div className="flex justify-end gap-2">
@@ -2452,6 +2635,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                 onClick={() => {
                   setDeleteTarget(null);
                   setDeleteError(null);
+                  setDeleteFkDiag(null);
                 }}
                 className="px-4 py-2 text-xs border border-slate-200 rounded-xl cursor-pointer disabled:opacity-50"
               >

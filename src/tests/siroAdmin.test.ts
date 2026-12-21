@@ -663,6 +663,20 @@ async function runLiveApiAndWsTests() {
       'Estado publicado expone ficha completa con múltiples colecciones en /catalog/v1 sin duplicar el producto ni filtrar costo'
     );
 
+    // Verificar diagnóstico de movimientos de inventario / llave foránea antes de eliminar
+    const fkDiagRes = await fetch(
+      `${baseUrl}/api/siro/products/${encodeURIComponent(createdProd.id)}/fk-diagnostics`,
+      { headers: { Cookie: cookieHeader } }
+    );
+    const fkDiag = await fkDiagRes.json();
+    assert(
+      fkDiagRes.status === 200 &&
+        fkDiag?.code === 'FK_CONSTRAINT_CONFLICT' &&
+        Array.isArray(fkDiag?.blockingMovements) &&
+        fkDiag.blockingMovements.length >= 1,
+      'GET /api/siro/products/:id/fk-diagnostics lista los movimientos de inventario vinculados al perfume'
+    );
+
     // Eliminar producto permanentemente y validar limpieza en colecciones y catálogo público
     const delRes = await fetch(`${baseUrl}/api/siro/products/${encodeURIComponent(createdProd.id)}`, {
       method: 'DELETE',
