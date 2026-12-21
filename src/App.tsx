@@ -96,7 +96,6 @@ const ParametrosGeneralesView = lazyWithRetry(() => import('./components/Paramet
 const UsuariosView = lazyWithRetry(() => import('./components/UsuariosView'));
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView'));
 const SiroProductsView = lazyWithRetry(() => import('./components/SiroProductsView'));
-const SiroProductSheetsView = lazyWithRetry(() => import('./components/SiroProductSheetsView'));
 const SiroCollectionsView = lazyWithRetry(() => import('./components/SiroCollectionsView'));
 const SiroAttributesView = lazyWithRetry(() => import('./components/SiroAttributesView'));
 const SiroClubView = lazyWithRetry(() => import('./components/SiroClubView'));
@@ -315,8 +314,7 @@ const NAVIGATION_SECTIONS: NavSection[] = [
     key: 'catalogo_siro',
     title: '-catálogo siro',
     items: [
-      { id: 'productos', label: 'Productos SIRO', icon: Sparkles },
-      { id: 'fichas_productos', label: 'Gestor de Fichas', icon: FileText },
+      { id: 'productos', label: 'Productos y Fichas', icon: Sparkles },
       { id: 'colecciones', label: 'Colecciones', icon: Layers },
       { id: 'atributos', label: 'Atributos & Categorías', icon: Sliders },
       { id: 'siro_club', label: 'SIRO CLUB', icon: Gift },
@@ -3069,21 +3067,13 @@ export default function App() {
                   onLoadDemoData={handleLoadDemoData}
                 />
               )}
-              {activeTab === 'productos' && allowedTabs.has('productos') && (
+              {(activeTab === 'productos' || activeTab === 'fichas_productos') &&
+                (allowedTabs.has('productos') || allowedTabs.has('fichas_productos')) && (
                 <SiroProductsView
                   products={products}
                   onRefreshProducts={() => {
                     void syncWorker.pullAllWatchedNow();
                   }}
-                />
-              )}
-              {activeTab === 'fichas_productos' && allowedTabs.has('fichas_productos') && (
-                <SiroProductSheetsView
-                  products={products}
-                  onRefreshProducts={() => {
-                    void syncWorker.pullAllWatchedNow();
-                  }}
-                  onNavigateTab={handleTabChange}
                 />
               )}
               {activeTab === 'colecciones' && allowedTabs.has('colecciones') && (

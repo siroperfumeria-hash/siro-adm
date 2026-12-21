@@ -248,25 +248,15 @@ export const PERMISSIONS_CATALOG: PermissionModuleDef[] = [
   },
   {
     id: 'productos',
-    label: 'Perfumes y Productos SIRO',
+    label: 'Productos y Fichas SIRO',
     category: 'Catálogo SIRO',
     summaryKey: 'inventario',
     functions: [
-      { id: 'productos.ver', label: 'Ver catálogo de perfumes y fichas olfativas' },
-      { id: 'productos.crear', label: 'Crear y duplicar perfumes' },
-      { id: 'productos.editar', label: 'Editar, archivar y gestionar imágenes de perfumes' },
+      { id: 'productos.ver', label: 'Ver catálogo de perfumes, fichas olfativas y vista previa web' },
+      { id: 'productos.crear', label: 'Crear y duplicar perfumes con su ficha completa' },
+      { id: 'productos.editar', label: 'Editar datos ERP, ficha olfativa, imágenes, categorías y colecciones' },
+      { id: 'productos.publicar', label: 'Cambiar estado de publicación web (Borrador, Publicado, Archivado)' },
       { id: 'productos.eliminar', label: 'Eliminar productos permanentemente' },
-    ],
-  },
-  {
-    id: 'fichas_productos',
-    label: 'Gestor de Fichas de Productos',
-    category: 'Catálogo SIRO',
-    summaryKey: 'inventario',
-    functions: [
-      { id: 'fichas_productos.ver', label: 'Ver fichas editoriales, pirámide olfativa y vista previa del catálogo' },
-      { id: 'fichas_productos.editar', label: 'Editar información olfativa, imágenes, categorías y colecciones' },
-      { id: 'fichas_productos.publicar', label: 'Cambiar estado de publicación (Borrador, Publicado, Archivado)' },
     ],
   },
   {
@@ -470,7 +460,6 @@ export function getDefaultFunctionPermissionsForRole(role: string): Record<strin
   base['ventas.crear'] = true;
   base['inventario.ver'] = true;
   base['productos.ver'] = true;
-  base['fichas_productos.ver'] = true;
   base['colecciones.ver'] = true;
   base['atributos.ver'] = true;
   base['siro_club.ver'] = true;

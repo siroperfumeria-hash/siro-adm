@@ -7,6 +7,7 @@ import {
   Copy,
   Droplets,
   Edit3,
+  Eye,
   FileText,
   FolderKanban,
   History,
@@ -39,7 +40,7 @@ import {
 } from '../lib/siroCatalogDefaults';
 
 type CatalogProduct = Product & { collectionIds?: string[] };
-type ModalTab = 'general' | 'olfativa' | 'imagenes' | 'catalogo';
+type ModalTab = 'general' | 'olfativa' | 'imagenes' | 'catalogo' | 'vista_previa';
 
 interface SiroProductsViewProps {
   products: Product[];
@@ -76,6 +77,8 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   const { can } = useUserPermissions();
   const canCreate = can('productos.crear') || can('inventario.crear');
   const canEdit = can('productos.editar') || can('inventario.crear');
+  const canPublish =
+    can('productos.publicar') || can('fichas_productos.publicar') || can('productos.editar') || can('inventario.crear');
   const canDelete = can('productos.eliminar') || can('inventario.crear');
 
   const [serverProducts, setServerProducts] = useState<CatalogProduct[]>([]);
@@ -97,6 +100,7 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
   const [modalTab, setModalTab] = useState<ModalTab>('general');
   const [modalError, setModalError] = useState<string | null>(null);
   const [editing, setEditing] = useState<CatalogProduct | null>(null);
+  const [previewImgIdx, setPreviewImgIdx] = useState(0);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -328,9 +332,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     setModalOpen(true);
   };
 
-  const openEditModal = (p: CatalogProduct) => {
+  const openEditModal = (p: CatalogProduct, initialTab: ModalTab = 'general') => {
     setEditing(p);
-    setModalTab('general');
+    setModalTab(initialTab);
+    setPreviewImgIdx(0);
     resetInlineInputs();
 
     const colIdSet = new Set<string>(Array.isArray(p.collectionIds) ? p.collectionIds.filter(Boolean) : []);
@@ -834,12 +839,12 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <div className="text-xs text-slate-500">Catálogo Maestro de Perfumería SIRO</div>
+          <div className="text-xs text-slate-500">Módulo Unificado · Catálogo Maestro SIRO</div>
           <h1 className="text-xl font-bold text-slate-950 tracking-tight mt-0.5">
-            Gestión de Perfumes y Productos
+            Productos y Fichas SIRO
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ficha unificada: datos ERP, pirámide y acordes olfativos, galería, categorías, colecciones, etiquetas y atributos dinámicos.
+            Datos ERP, pirámide y acordes olfativos, galería, categorías, colecciones, vista previa web y publicación en un solo lugar.
           </p>
         </div>
         {canCreate && (
@@ -1057,18 +1062,26 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => openEditModal(p, 'vista_previa')}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            title="Vista previa web"
+                          >
+                            <Eye size={14} />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void openHistoryDrawer(p)}
                             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
                             title="Historial de movimientos"
                           >
                             <History size={14} />
                           </button>
-                          {canEdit && (
+                          {(canEdit || canPublish) && (
                             <button
                               type="button"
-                              onClick={() => openEditModal(p)}
+                              onClick={() => openEditModal(p, 'general')}
                               className="p-1.5 rounded-lg text-slate-600 hover:text-slate-950 hover:bg-slate-100 cursor-pointer"
-                              title="Editar"
+                              title="Editar producto y ficha"
                             >
                               <Edit3 size={14} />
                             </button>
@@ -1124,8 +1137,21 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
           { id: 'olfativa', label: 'Info Olfativa', icon: <Droplets size={13} /> },
           { id: 'imagenes', label: 'Imágenes', icon: <ImagePlus size={13} />, count: totalImages || undefined },
           { id: 'catalogo', label: 'Catálogo y Atributos', icon: <FolderKanban size={13} />, count: totalOrgCount || undefined },
+          { id: 'vista_previa', label: 'Vista Previa', icon: <Eye size={13} /> },
         ];
         const statusMeta = CATALOG_STATUS_META[form.catalogStatus];
+        const previewImages = Array.from(
+          new Set([form.mainImage, ...secondaryGallery].map((u) => String(u || '').trim()).filter(Boolean))
+        );
+        const activePreviewImg = previewImages[Math.min(previewImgIdx, Math.max(0, previewImages.length - 1))] || '';
+        const previewCollectionNames = Array.from(
+          new Set([
+            ...form.collectionIds
+              .map((id) => collectionById.get(id)?.name || '')
+              .filter(Boolean),
+            ...form.customCollections.filter(Boolean),
+          ])
+        );
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
@@ -1372,9 +1398,10 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                       <div>
                         <label className="block font-medium text-slate-700 mb-1">Estado en Catálogo Digital</label>
                         <select
+                          disabled={!canPublish}
                           value={form.catalogStatus}
                           onChange={(e) => setForm((f) => ({ ...f, catalogStatus: e.target.value as SiroCatalogStatus }))}
-                          className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                          className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white disabled:opacity-60 disabled:cursor-not-allowed"
                         >
                           <option value="publicado">Publicado (visible en web)</option>
                           <option value="borrador">Borrador (oculto al público)</option>
@@ -2092,6 +2119,164 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                     )}
                   </div>
                 )}
+
+                {/* TAB 5: VISTA PREVIA WEB */}
+                {modalTab === 'vista_previa' && (
+                  <div className="space-y-4">
+                    <div className={`px-3.5 py-2.5 rounded-xl border text-[11px] ${statusMeta.surfaceClass}`}>
+                      <strong>Estado en catálogo: {statusMeta.label}.</strong> {statusMeta.helper}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-5 border border-slate-200 rounded-2xl p-4 bg-slate-50/40">
+                      {/* Imagen */}
+                      <div className="md:col-span-5 space-y-2.5">
+                        <div className="aspect-square rounded-2xl border border-slate-200 bg-white overflow-hidden flex items-center justify-center">
+                          {activePreviewImg ? (
+                            <img
+                              src={activePreviewImg}
+                              alt={form.name || 'Vista previa'}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="text-center text-slate-400 space-y-1 p-4">
+                              <Package size={32} className="mx-auto" />
+                              <div className="text-[11px]">Sin imagen configurada</div>
+                            </div>
+                          )}
+                        </div>
+                        {previewImages.length > 1 && (
+                          <div className="flex flex-wrap gap-2">
+                            {previewImages.map((url, idx) => (
+                              <button
+                                key={`${url}-${idx}`}
+                                type="button"
+                                onClick={() => setPreviewImgIdx(idx)}
+                                className={`w-12 h-12 rounded-xl overflow-hidden border-2 cursor-pointer ${
+                                  url === activePreviewImg ? 'border-emerald-600' : 'border-slate-200'
+                                }`}
+                              >
+                                <img
+                                  src={url}
+                                  alt={`Miniatura ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Detalles públicos */}
+                      <div className="md:col-span-7 space-y-3.5">
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
+                            {form.brand || 'SIRO'}
+                            {form.concentration ? ` · ${form.concentration}` : ''}
+                          </div>
+                          <h4 className="text-lg font-bold text-slate-950 mt-0.5">
+                            {form.name || 'Nombre del perfume'}
+                          </h4>
+                          <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                            {form.code || 'SKU automático'}
+                            {form.size ? ` · ${form.size}` : ''}
+                            {form.gender ? ` · ${form.gender}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-baseline gap-3">
+                          <span className="text-xl font-bold font-mono text-slate-950">
+                            ${Number(form.price || 0).toFixed(2)}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              Number(form.stock || 0) > 0 ? 'text-emerald-700' : 'text-rose-600'
+                            }`}
+                          >
+                            {Number(form.stock || 0) > 0
+                              ? `Disponible (${Number(form.stock || 0)} en stock)`
+                              : 'Agotado'}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {form.description.trim() || 'Sin descripción comercial todavía.'}
+                        </p>
+
+                        {/* Familia y Pirámide */}
+                        <div className="border-t border-slate-200 pt-3 space-y-2">
+                          <div className="text-[11px] font-semibold text-slate-900">
+                            Familia Olfativa: <span className="font-normal text-slate-700">{form.olfactoryFamily || 'No definida'}</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {[
+                              { label: 'Salida', value: form.topNotes },
+                              { label: 'Corazón', value: form.heartNotes },
+                              { label: 'Fondo', value: form.baseNotes },
+                            ].map((row) => (
+                              <div key={row.label} className="bg-white border border-slate-200 rounded-xl p-2">
+                                <div className="text-[10px] font-semibold uppercase text-slate-500">{row.label}</div>
+                                <div className="text-[11px] text-slate-800 mt-0.5">{row.value || '—'}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Acordes / Temporada / Ocasión */}
+                        {(form.mainAccords.length > 0 || form.recommendedSeason.length > 0 || form.usageOccasion.length > 0) && (
+                          <div className="space-y-2 border-t border-slate-200 pt-3">
+                            {form.mainAccords.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-semibold uppercase text-slate-500 mr-1">Acordes:</span>
+                                {form.mainAccords.map((a) => (
+                                  <span key={a} className="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-[10px]">
+                                    {a}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {form.recommendedSeason.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-semibold uppercase text-slate-500 mr-1">Temporada:</span>
+                                {form.recommendedSeason.map((s) => (
+                                  <span key={s} className="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px]">
+                                    {s}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {form.usageOccasion.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-semibold uppercase text-slate-500 mr-1">Ocasión:</span>
+                                {form.usageOccasion.map((o) => (
+                                  <span key={o} className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[10px]">
+                                    {o}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Organización */}
+                        {(form.categories.length > 0 || previewCollectionNames.length > 0 || form.tags.length > 0) && (
+                          <div className="border-t border-slate-200 pt-3 space-y-1.5 text-[11px] text-slate-600">
+                            {form.categories.length > 0 && (
+                              <div><span className="font-semibold text-slate-800">Categorías:</span> {form.categories.join(', ')}</div>
+                            )}
+                            {previewCollectionNames.length > 0 && (
+                              <div><span className="font-semibold text-slate-800">Colecciones:</span> {previewCollectionNames.join(', ')}</div>
+                            )}
+                            {form.tags.length > 0 && (
+                              <div><span className="font-semibold text-slate-800">Etiquetas:</span> {form.tags.join(', ')}</div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Footer */}
@@ -2105,15 +2290,17 @@ export default function SiroProductsView({ products, onRefreshProducts }: SiroPr
                     onClick={() => setModalOpen(false)}
                     className="px-4 py-2 text-xs border border-slate-200 bg-white rounded-xl cursor-pointer hover:bg-slate-50"
                   >
-                    Cancelar
+                    {canEdit || canPublish || canCreate ? 'Cancelar' : 'Cerrar'}
                   </button>
-                  <button
-                    type="submit"
-                    disabled={saving || uploadingImg}
-                    className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    {saving ? 'Guardando...' : 'Guardar Perfume'}
-                  </button>
+                  {(canEdit || canPublish || (!editing && canCreate)) && (
+                    <button
+                      type="submit"
+                      disabled={saving || uploadingImg}
+                      className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {saving ? 'Guardando...' : 'Guardar Perfume'}
+                    </button>
+                  )}
                 </div>
               </div>
             </form>

@@ -369,7 +369,10 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   router.get(
     '/siro/products',
     requireAuth,
-    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.ver', 'productos.ver', 'ventas.ver', 'dashboard.ver']),
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['inventario.ver', 'productos.ver', 'fichas_productos.ver', 'ventas.ver', 'dashboard.ver']
+    ),
     async (req: AuthRequest, res) => {
       try {
         const [rawItems, collections] = await Promise.all([
@@ -674,7 +677,10 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
   router.put(
     '/siro/products/:id',
     requireAuth,
-    requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.editar', 'inventario.costos']),
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['inventario.crear', 'productos.editar', 'productos.publicar', 'fichas_productos.editar', 'fichas_productos.publicar', 'inventario.costos']
+    ),
     async (req: AuthRequest, res) => {
       try {
         const id = String(req.params.id);
@@ -1307,7 +1313,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     requireAuth,
     requireRoleOrFunction(
       ['ADMINISTRADOR'],
-      ['fichas_productos.publicar', 'fichas_productos.editar', 'productos.editar', 'inventario.crear']
+      ['productos.publicar', 'fichas_productos.publicar', 'fichas_productos.editar', 'productos.editar', 'inventario.crear']
     ),
     async (req: AuthRequest, res) => {
       try {

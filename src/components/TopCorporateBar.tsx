@@ -106,21 +106,12 @@ const ALL_MODULES: ModuleItem[] = [
   },
   {
     id: 'productos',
-    label: 'Perfumes y Productos SIRO',
-    shortLabel: 'Perfumes',
+    label: 'Productos y Fichas SIRO',
+    shortLabel: 'Productos y Fichas',
     icon: Sparkles,
     category: 'Catálogo SIRO',
-    description: 'Catálogo maestro de perfumes, notas olfativas, precios, galería e historial',
-    keywords: ['perfume', 'producto', 'notas', 'olfativa', 'marca', 'imagen', 'catalogo']
-  },
-  {
-    id: 'fichas_productos',
-    label: 'Gestor de Fichas de Productos',
-    shortLabel: 'Fichas Catálogo',
-    icon: FileText,
-    category: 'Catálogo SIRO',
-    description: 'Editor integral de fichas olfativas, imágenes, colecciones y publicación del catálogo digital',
-    keywords: ['ficha', 'olfativa', 'acordes', 'borrador', 'publicado', 'vista previa', 'catalogo', 'concentracion']
+    description: 'Módulo único de perfumes: precios, stock, ficha olfativa, imágenes, colecciones, vista previa y publicación web',
+    keywords: ['perfume', 'producto', 'ficha', 'olfativa', 'acordes', 'marca', 'imagen', 'borrador', 'publicado', 'vista previa', 'concentracion', 'catalogo']
   },
   {
     id: 'colecciones',
