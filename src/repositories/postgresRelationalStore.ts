@@ -228,12 +228,25 @@ function hydrateBodega(row: any): Record<string, any> {
 
 function hydrateProducto(row: any): Record<string, any> {
   const extra = parseJsonObject(row.extra_json);
+  const colCategories = parseJsonArray(row.categorias_json);
+  const colCollections = parseJsonArray(row.colecciones_json);
+  const colCollectionIds = parseJsonArray(row.coleccion_ids_json);
+  const colAccords = parseJsonArray(row.acordes_principales);
+  const colSeasons = parseJsonArray(row.temporadas_recomendadas);
+  const colOccasions = parseJsonArray(row.ocasiones_uso);
+  const colTags = parseJsonArray(row.etiquetas_json);
+  const colGallery = parseJsonArray(row.galeria_imagenes_json);
+  const colCustomAttrs = parseJsonObject(row.atributos_personalizados_json);
+  const extraCustomAttrs = parseJsonObject(extra.customAttributes);
+  const stockVal = numOr(row.stock_actual, numOr(extra.stock, 0));
+
   return {
     ...extra,
     id: rowId(row),
     code: String(row.codigo ?? extra.code ?? ''),
     name: String(row.nombre ?? extra.name ?? 'Producto'),
     category: String(row.categoria ?? extra.category ?? 'General'),
+    categories: colCategories.length > 0 ? colCategories : parseJsonArray(extra.categories),
     subcategory: row.subcategoria ?? extra.subcategory,
     brand: row.marca ?? extra.brand,
     unit: String(row.unidad ?? extra.unit ?? 'UND'),
@@ -244,8 +257,32 @@ function hydrateProducto(row: any): Record<string, any> {
     cost: numOr(row.costo_unitario, numOr(extra.cost, 0)),
     taxType: row.tipo_impuesto ?? extra.taxType ?? 'sin_iva',
     taxRate: numOr(row.tasa_impuesto, numOr(extra.taxRate, 0)),
-    stock: numOr(row.stock_actual, numOr(extra.stock, 0)),
+    stock: stockVal,
     minStock: numOr(row.stock_minimo, numOr(extra.minStock, 5)),
+    maxStock: row.stock_maximo !== null && row.stock_maximo !== undefined ? numOr(row.stock_maximo, 500) : extra.maxStock,
+    description: row.descripcion ?? extra.description ?? '',
+    gender: row.genero ?? extra.gender,
+    concentration: row.concentracion ?? extra.concentration,
+    size: row.tamano ?? extra.size,
+    sizeMl: row.tamano_ml !== null && row.tamano_ml !== undefined ? numOr(row.tamano_ml, 0) || undefined : extra.sizeMl,
+    olfactoryFamily: row.familia_olfativa ?? extra.olfactoryFamily,
+    topNotes: row.notas_salida ?? extra.topNotes,
+    heartNotes: row.notas_corazon ?? extra.heartNotes,
+    baseNotes: row.notas_fondo ?? extra.baseNotes,
+    mainAccords: colAccords.length > 0 ? colAccords : parseJsonArray(extra.mainAccords),
+    recommendedSeason: colSeasons.length > 0 ? colSeasons : parseJsonArray(extra.recommendedSeason),
+    usageOccasion: colOccasions.length > 0 ? colOccasions : parseJsonArray(extra.usageOccasion),
+    collection: row.coleccion ?? extra.collection ?? '',
+    collections: colCollections.length > 0 ? colCollections : parseJsonArray(extra.collections),
+    collectionIds: colCollectionIds.length > 0 ? colCollectionIds : parseJsonArray(extra.collectionIds),
+    tags: colTags.length > 0 ? colTags : parseJsonArray(extra.tags),
+    mainImage: row.imagen_principal ?? extra.mainImage,
+    galleryImages: colGallery.length > 0 ? colGallery : parseJsonArray(extra.galleryImages),
+    catalogStatus: row.estado_catalogo ?? extra.catalogStatus,
+    productStatus: row.estado_producto ?? extra.productStatus ?? (stockVal <= 0 ? 'agotado' : 'activo'),
+    customAttributes: Object.keys(colCustomAttrs).length > 0 ? colCustomAttrs : extraCustomAttrs,
+    archivedAt: row.archivado_en ? isoOr(row.archivado_en) : extra.archivedAt,
+    updatedAt: row.updated_at ? isoOr(row.updated_at) : extra.updatedAt,
   };
 }
 

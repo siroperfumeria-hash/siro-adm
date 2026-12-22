@@ -1087,7 +1087,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               : existing.tags || [],
           category: primaryCategory,
           categories: nextCategories,
-          collection: hasCollectionUpdate ? syncedCollectionNames[0] || '' : existing.collection,
+          collection: hasCollectionUpdate ? syncedCollectionNames[0] || '' : existing.collection || syncedCollectionNames[0] || '',
           collections: hasCollectionUpdate ? syncedCollectionNames : existing.collections,
           collectionIds: hasCollectionUpdate ? syncedCollectionIds : existing.collectionIds,
           productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(nextStatus))
@@ -1944,14 +1944,21 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
                    SET
                      stock_actual = $1,
                      bodega = $2,
+                     estado_producto = CASE
+                       WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                         THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                       WHEN $1::numeric <= 0
+                         THEN 'agotado'
+                       ELSE 'activo'
+                     END,
                      updated_at = NOW(),
                      extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                        'stock', $1::numeric,
                        'bodega', $2::text,
                        'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                        'productStatus', CASE
-                         WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                           THEN extra_json->>'productStatus'
+                         WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                          WHEN $1::numeric <= 0
                            THEN 'agotado'
                          ELSE 'activo'
@@ -3261,17 +3268,101 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
 
       try {
         if (pool) {
-          // 1. Reconciliar filas de productos cuyo extra_json.stock o productStatus quedó desfasado vs stock_actual
+          // 1. Reconciliar columnas unificadas y extra_json en public.productos
+          await pool.query(
+            `UPDATE public.productos
+             SET
+               descripcion = COALESCE(descripcion, NULLIF(extra_json->>'description', '')),
+               genero = COALESCE(genero, NULLIF(TRIM(extra_json->>'gender'), '')),
+               concentracion = COALESCE(concentracion, NULLIF(TRIM(extra_json->>'concentration'), '')),
+               tamano = COALESCE(tamano, NULLIF(TRIM(extra_json->>'size'), '')),
+               tamano_ml = COALESCE(
+                 tamano_ml,
+                 CASE WHEN COALESCE(extra_json->>'sizeMl', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (extra_json->>'sizeMl')::numeric ELSE NULL END
+               ),
+               familia_olfativa = COALESCE(familia_olfativa, NULLIF(TRIM(extra_json->>'olfactoryFamily'), '')),
+               notas_salida = COALESCE(notas_salida, NULLIF(TRIM(extra_json->>'topNotes'), '')),
+               notas_corazon = COALESCE(notas_corazon, NULLIF(TRIM(extra_json->>'heartNotes'), '')),
+               notas_fondo = COALESCE(notas_fondo, NULLIF(TRIM(extra_json->>'baseNotes'), '')),
+               acordes_principales = CASE
+                 WHEN (acordes_principales IS NULL OR acordes_principales = '[]'::jsonb) AND jsonb_typeof(extra_json->'mainAccords') = 'array'
+                   THEN extra_json->'mainAccords'
+                 ELSE COALESCE(acordes_principales, '[]'::jsonb)
+               END,
+               temporadas_recomendadas = CASE
+                 WHEN (temporadas_recomendadas IS NULL OR temporadas_recomendadas = '[]'::jsonb) AND jsonb_typeof(extra_json->'recommendedSeason') = 'array'
+                   THEN extra_json->'recommendedSeason'
+                 ELSE COALESCE(temporadas_recomendadas, '[]'::jsonb)
+               END,
+               ocasiones_uso = CASE
+                 WHEN (ocasiones_uso IS NULL OR ocasiones_uso = '[]'::jsonb) AND jsonb_typeof(extra_json->'usageOccasion') = 'array'
+                   THEN extra_json->'usageOccasion'
+                 ELSE COALESCE(ocasiones_uso, '[]'::jsonb)
+               END,
+               categorias_json = CASE
+                 WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'categories') = 'array'
+                   THEN extra_json->'categories'
+                 WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND NULLIF(TRIM(COALESCE(categoria, '')), '') IS NOT NULL
+                   THEN jsonb_build_array(TRIM(categoria))
+                 ELSE COALESCE(categorias_json, '[]'::jsonb)
+               END,
+               coleccion = COALESCE(coleccion, NULLIF(TRIM(extra_json->>'collection'), '')),
+               colecciones_json = CASE
+                 WHEN (colecciones_json IS NULL OR colecciones_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collections') = 'array'
+                   THEN extra_json->'collections'
+                 ELSE COALESCE(colecciones_json, '[]'::jsonb)
+               END,
+               coleccion_ids_json = CASE
+                 WHEN (coleccion_ids_json IS NULL OR coleccion_ids_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collectionIds') = 'array'
+                   THEN extra_json->'collectionIds'
+                 ELSE COALESCE(coleccion_ids_json, '[]'::jsonb)
+               END,
+               etiquetas_json = CASE
+                 WHEN (etiquetas_json IS NULL OR etiquetas_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'tags') = 'array'
+                   THEN extra_json->'tags'
+                 ELSE COALESCE(etiquetas_json, '[]'::jsonb)
+               END,
+               imagen_principal = COALESCE(imagen_principal, NULLIF(TRIM(extra_json->>'mainImage'), '')),
+               galeria_imagenes_json = CASE
+                 WHEN (galeria_imagenes_json IS NULL OR galeria_imagenes_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'galleryImages') = 'array'
+                   THEN extra_json->'galleryImages'
+                 ELSE COALESCE(galeria_imagenes_json, '[]'::jsonb)
+               END,
+               estado_catalogo = COALESCE(
+                 NULLIF(TRIM(estado_catalogo), ''),
+                 CASE
+                   WHEN LOWER(TRIM(COALESCE(extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+                     THEN LOWER(TRIM(extra_json->>'catalogStatus'))
+                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
+                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
+                   ELSE 'publicado'
+                 END
+               ),
+               atributos_personalizados_json = CASE
+                 WHEN (atributos_personalizados_json IS NULL OR atributos_personalizados_json = '{}'::jsonb) AND jsonb_typeof(extra_json->'customAttributes') = 'object'
+                   THEN extra_json->'customAttributes'
+                 ELSE COALESCE(atributos_personalizados_json, '{}'::jsonb)
+               END
+             WHERE extra_json IS NOT NULL`
+          ).catch(() => {});
+
           const recRes = await pool.query(
             `UPDATE public.productos
              SET
+               estado_producto = CASE
+                 WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                   THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                 WHEN COALESCE(stock_actual, 0) <= 0
+                   THEN 'agotado'
+                 ELSE 'activo'
+               END,
                updated_at = NOW(),
                extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                  'stock', COALESCE(stock_actual, 0),
                  'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                  'productStatus', CASE
-                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                     THEN extra_json->>'productStatus'
+                   WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                     THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                    WHEN COALESCE(stock_actual, 0) <= 0
                      THEN 'agotado'
                    ELSE 'activo'
@@ -3282,10 +3373,10 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
                OR COALESCE(extra_json->>'stock', '') !~ '^-?[0-9]+(\\.[0-9]+)?$'
                OR (extra_json->>'stock')::numeric IS DISTINCT FROM COALESCE(stock_actual, 0)
                OR (
-                 LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) NOT IN ('archivado', 'borrador')
+                 LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) NOT IN ('archivado', 'borrador')
                  AND (
-                   (COALESCE(stock_actual, 0) <= 0 AND LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'agotado')
-                   OR (COALESCE(stock_actual, 0) > 0 AND LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'activo')
+                   (COALESCE(stock_actual, 0) <= 0 AND (LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'agotado' OR LOWER(TRIM(COALESCE(estado_producto, ''))) <> 'agotado'))
+                   OR (COALESCE(stock_actual, 0) > 0 AND (LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'activo' OR LOWER(TRIM(COALESCE(estado_producto, ''))) <> 'activo'))
                  )
                )`
           );
@@ -3306,10 +3397,12 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               label: 'Productos publicados',
               baseSql: `SELECT COUNT(*)::int AS cnt FROM public.productos p
                         WHERE (CASE
+                          WHEN LOWER(TRIM(COALESCE(p.estado_catalogo, ''))) IN ('borrador', 'publicado', 'archivado')
+                            THEN LOWER(TRIM(p.estado_catalogo))
                           WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
                             THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
-                          WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
-                          WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
+                          WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
+                          WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
                           ELSE 'publicado'
                         END) = 'publicado'`,
             },

@@ -5636,13 +5636,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                     `UPDATE public.productos
                      SET
                        stock_actual = COALESCE(stock_actual, 0) - $1,
+                       estado_producto = CASE
+                         WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                         WHEN COALESCE(stock_actual, 0) - $1 <= 0
+                           THEN 'agotado'
+                         ELSE 'activo'
+                       END,
                        updated_at = NOW(),
                        extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                          'stock', COALESCE(stock_actual, 0) - $1,
                          'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                          'productStatus', CASE
-                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                             THEN extra_json->>'productStatus'
+                           WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                            WHEN COALESCE(stock_actual, 0) - $1 <= 0
                              THEN 'agotado'
                            ELSE 'activo'
@@ -5798,13 +5805,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                     `UPDATE public.productos
                      SET
                        stock_actual = COALESCE(stock_actual, 0) + $1,
+                       estado_producto = CASE
+                         WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                         WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                           THEN 'agotado'
+                         ELSE 'activo'
+                       END,
                        updated_at = NOW(),
                        extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                          'stock', COALESCE(stock_actual, 0) + $1,
                          'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                          'productStatus', CASE
-                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                             THEN extra_json->>'productStatus'
+                           WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                            WHEN COALESCE(stock_actual, 0) + $1 <= 0
                              THEN 'agotado'
                            ELSE 'activo'
@@ -5958,13 +5972,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                       `UPDATE public.productos
                        SET
                          stock_actual = COALESCE(stock_actual, 0) + $1,
+                         estado_producto = CASE
+                           WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                           WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                             THEN 'agotado'
+                           ELSE 'activo'
+                         END,
                          updated_at = NOW(),
                          extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                            'stock', COALESCE(stock_actual, 0) + $1,
                            'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                            'productStatus', CASE
-                             WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                               THEN extra_json->>'productStatus'
+                             WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                               THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                              WHEN COALESCE(stock_actual, 0) + $1 <= 0
                                THEN 'agotado'
                              ELSE 'activo'
@@ -6025,13 +6046,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                     `UPDATE public.productos
                      SET
                        stock_actual = COALESCE(stock_actual, 0) - $1,
+                       estado_producto = CASE
+                         WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                         WHEN COALESCE(stock_actual, 0) - $1 <= 0
+                           THEN 'agotado'
+                         ELSE 'activo'
+                       END,
                        updated_at = NOW(),
                        extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                          'stock', COALESCE(stock_actual, 0) - $1,
                          'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                          'productStatus', CASE
-                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                             THEN extra_json->>'productStatus'
+                           WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                            WHEN COALESCE(stock_actual, 0) - $1 <= 0
                              THEN 'agotado'
                            ELSE 'activo'
@@ -6054,13 +6082,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
                     `UPDATE public.productos
                      SET
                        stock_actual = COALESCE(stock_actual, 0) + $1,
+                       estado_producto = CASE
+                         WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                           THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                         WHEN COALESCE(stock_actual, 0) + $1 <= 0
+                           THEN 'agotado'
+                         ELSE 'activo'
+                       END,
                        updated_at = NOW(),
                        extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                          'stock', COALESCE(stock_actual, 0) + $1,
                          'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                          'productStatus', CASE
-                           WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                             THEN extra_json->>'productStatus'
+                           WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                             THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                            WHEN COALESCE(stock_actual, 0) + $1 <= 0
                              THEN 'agotado'
                            ELSE 'activo'

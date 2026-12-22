@@ -1065,9 +1065,116 @@ async function runSchemaAndSeed(): Promise<boolean> {
         ADD COLUMN IF NOT EXISTS precio_credito NUMERIC(12, 2) DEFAULT 0.00,
         ADD COLUMN IF NOT EXISTS tipo_impuesto TEXT DEFAULT 'sin_iva',
         ADD COLUMN IF NOT EXISTS tasa_impuesto NUMERIC(6, 2) DEFAULT 0.00,
+        ADD COLUMN IF NOT EXISTS descripcion TEXT,
+        ADD COLUMN IF NOT EXISTS genero TEXT,
+        ADD COLUMN IF NOT EXISTS concentracion TEXT,
+        ADD COLUMN IF NOT EXISTS tamano TEXT,
+        ADD COLUMN IF NOT EXISTS tamano_ml NUMERIC(10, 2),
+        ADD COLUMN IF NOT EXISTS familia_olfativa TEXT,
+        ADD COLUMN IF NOT EXISTS notas_salida TEXT,
+        ADD COLUMN IF NOT EXISTS notas_corazon TEXT,
+        ADD COLUMN IF NOT EXISTS notas_fondo TEXT,
+        ADD COLUMN IF NOT EXISTS acordes_principales JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS temporadas_recomendadas JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS ocasiones_uso JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS categorias_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS coleccion TEXT,
+        ADD COLUMN IF NOT EXISTS colecciones_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS coleccion_ids_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS etiquetas_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS imagen_principal TEXT,
+        ADD COLUMN IF NOT EXISTS galeria_imagenes_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS estado_catalogo TEXT DEFAULT 'publicado',
+        ADD COLUMN IF NOT EXISTS estado_producto TEXT DEFAULT 'activo',
+        ADD COLUMN IF NOT EXISTS atributos_personalizados_json JSONB DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS archivado_en TIMESTAMP,
         ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
       ALTER TABLE public.productos
         ALTER COLUMN unidad SET DEFAULT 'UND';
+
+      UPDATE public.productos
+      SET
+        descripcion = COALESCE(descripcion, NULLIF(extra_json->>'description', '')),
+        genero = COALESCE(genero, NULLIF(TRIM(extra_json->>'gender'), '')),
+        concentracion = COALESCE(concentracion, NULLIF(TRIM(extra_json->>'concentration'), '')),
+        tamano = COALESCE(tamano, NULLIF(TRIM(extra_json->>'size'), '')),
+        tamano_ml = COALESCE(
+          tamano_ml,
+          CASE WHEN COALESCE(extra_json->>'sizeMl', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (extra_json->>'sizeMl')::numeric ELSE NULL END
+        ),
+        familia_olfativa = COALESCE(familia_olfativa, NULLIF(TRIM(extra_json->>'olfactoryFamily'), '')),
+        notas_salida = COALESCE(notas_salida, NULLIF(TRIM(extra_json->>'topNotes'), '')),
+        notas_corazon = COALESCE(notas_corazon, NULLIF(TRIM(extra_json->>'heartNotes'), '')),
+        notas_fondo = COALESCE(notas_fondo, NULLIF(TRIM(extra_json->>'baseNotes'), '')),
+        acordes_principales = CASE
+          WHEN (acordes_principales IS NULL OR acordes_principales = '[]'::jsonb) AND jsonb_typeof(extra_json->'mainAccords') = 'array'
+            THEN extra_json->'mainAccords'
+          ELSE COALESCE(acordes_principales, '[]'::jsonb)
+        END,
+        temporadas_recomendadas = CASE
+          WHEN (temporadas_recomendadas IS NULL OR temporadas_recomendadas = '[]'::jsonb) AND jsonb_typeof(extra_json->'recommendedSeason') = 'array'
+            THEN extra_json->'recommendedSeason'
+          ELSE COALESCE(temporadas_recomendadas, '[]'::jsonb)
+        END,
+        ocasiones_uso = CASE
+          WHEN (ocasiones_uso IS NULL OR ocasiones_uso = '[]'::jsonb) AND jsonb_typeof(extra_json->'usageOccasion') = 'array'
+            THEN extra_json->'usageOccasion'
+          ELSE COALESCE(ocasiones_uso, '[]'::jsonb)
+        END,
+        categorias_json = CASE
+          WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'categories') = 'array'
+            THEN extra_json->'categories'
+          WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND NULLIF(TRIM(COALESCE(categoria, '')), '') IS NOT NULL
+            THEN jsonb_build_array(TRIM(categoria))
+          ELSE COALESCE(categorias_json, '[]'::jsonb)
+        END,
+        coleccion = COALESCE(coleccion, NULLIF(TRIM(extra_json->>'collection'), '')),
+        colecciones_json = CASE
+          WHEN (colecciones_json IS NULL OR colecciones_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collections') = 'array'
+            THEN extra_json->'collections'
+          ELSE COALESCE(colecciones_json, '[]'::jsonb)
+        END,
+        coleccion_ids_json = CASE
+          WHEN (coleccion_ids_json IS NULL OR coleccion_ids_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collectionIds') = 'array'
+            THEN extra_json->'collectionIds'
+          ELSE COALESCE(coleccion_ids_json, '[]'::jsonb)
+        END,
+        etiquetas_json = CASE
+          WHEN (etiquetas_json IS NULL OR etiquetas_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'tags') = 'array'
+            THEN extra_json->'tags'
+          ELSE COALESCE(etiquetas_json, '[]'::jsonb)
+        END,
+        imagen_principal = COALESCE(imagen_principal, NULLIF(TRIM(extra_json->>'mainImage'), '')),
+        galeria_imagenes_json = CASE
+          WHEN (galeria_imagenes_json IS NULL OR galeria_imagenes_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'galleryImages') = 'array'
+            THEN extra_json->'galleryImages'
+          ELSE COALESCE(galeria_imagenes_json, '[]'::jsonb)
+        END,
+        estado_catalogo = COALESCE(
+          NULLIF(TRIM(estado_catalogo), ''),
+          CASE
+            WHEN LOWER(TRIM(COALESCE(extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+              THEN LOWER(TRIM(extra_json->>'catalogStatus'))
+            WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
+            WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
+            ELSE 'publicado'
+          END
+        ),
+        estado_producto = COALESCE(
+          NULLIF(TRIM(estado_producto), ''),
+          CASE
+            WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('activo', 'borrador', 'archivado', 'agotado')
+              THEN LOWER(TRIM(extra_json->>'productStatus'))
+            WHEN COALESCE(stock_actual, 0) <= 0 THEN 'agotado'
+            ELSE 'activo'
+          END
+        ),
+        atributos_personalizados_json = CASE
+          WHEN (atributos_personalizados_json IS NULL OR atributos_personalizados_json = '{}'::jsonb) AND jsonb_typeof(extra_json->'customAttributes') = 'object'
+            THEN extra_json->'customAttributes'
+          ELSE COALESCE(atributos_personalizados_json, '{}'::jsonb)
+        END
+      WHERE extra_json IS NOT NULL;
 
       ALTER TABLE public.movimientos_inventario
         ADD COLUMN IF NOT EXISTS source_id TEXT,

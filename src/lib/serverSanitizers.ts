@@ -414,7 +414,7 @@ export function sanitizeAndRecalculateRetention(raw: any, actorEmail: string, fo
 }
 
 export const PRODUCT_ALLOWED_KEYS = [
-  'code', 'name', 'price', 'wholesalePrice', 'creditPrice', 'cost', 'stock', 'minStock',
+  'code', 'name', 'price', 'wholesalePrice', 'creditPrice', 'cost', 'stock', 'minStock', 'maxStock',
   'unit', 'brand', 'category', 'categories', 'subcategory', 'description', 'taxRate', 'taxType',
   'bodega', 'ubicacionBodega', 'stockPorBodega', 'active', 'activa',
   'collection', 'collections', 'collectionIds', 'gender', 'olfactoryFamily', 'topNotes', 'heartNotes', 'baseNotes',

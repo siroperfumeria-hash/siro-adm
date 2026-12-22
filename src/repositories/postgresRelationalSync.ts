@@ -417,6 +417,92 @@ export async function syncDocumentToRelationalTable(
     case 'productos':
     case 'items': {
       const codigo = toStr(doc.code ?? doc.codigo, sid);
+      const stockVal = toNum(doc.stock ?? doc.stockActual, 0);
+      const minStockVal = toNum(doc.minStock ?? doc.stockMinimo, 5);
+      const maxStockVal = toNum(doc.maxStock ?? doc.stockMaximo, 500);
+      const primaryCategory = toStr(doc.category ?? doc.categoria, 'General');
+      const categoriesArr = Array.isArray(doc.categories)
+        ? Array.from(new Set([primaryCategory, ...doc.categories.map((c: any) => toStr(c)).filter(Boolean)]))
+        : primaryCategory
+        ? [primaryCategory]
+        : [];
+      const rawCollections = Array.isArray(doc.collections)
+        ? doc.collections.map((c: any) => toStr(c)).filter(Boolean)
+        : [];
+      const primaryCollection = toNullableStr(doc.collection ?? doc.coleccion) || rawCollections[0] || null;
+      const collectionsArr = primaryCollection
+        ? Array.from(new Set([primaryCollection, ...rawCollections]))
+        : rawCollections;
+      const collectionIdsArr = Array.isArray(doc.collectionIds)
+        ? doc.collectionIds.map((c: any) => toStr(c)).filter(Boolean)
+        : [];
+      const rawSizeMl = doc.sizeMl ?? doc.tamanoMl;
+      const parsedSizeMl =
+        rawSizeMl !== null && rawSizeMl !== undefined && rawSizeMl !== '' && Number.isFinite(Number(rawSizeMl)) && Number(rawSizeMl) > 0
+          ? Number(Number(rawSizeMl).toFixed(2))
+          : null;
+      const rawProdStatus = toStr(doc.productStatus ?? doc.estadoProducto, '').toLowerCase();
+      const estadoProducto = ['activo', 'borrador', 'archivado', 'agotado'].includes(rawProdStatus)
+        ? rawProdStatus
+        : stockVal <= 0
+        ? 'agotado'
+        : 'activo';
+      const rawCatStatus = toStr(doc.catalogStatus ?? doc.estadoCatalogo, '').toLowerCase();
+      const estadoCatalogo = ['borrador', 'publicado', 'archivado'].includes(rawCatStatus)
+        ? rawCatStatus
+        : estadoProducto === 'borrador'
+        ? 'borrador'
+        : estadoProducto === 'archivado'
+        ? 'archivado'
+        : 'publicado';
+      const customAttrsObj =
+        doc.customAttributes && typeof doc.customAttributes === 'object' && !Array.isArray(doc.customAttributes)
+          ? doc.customAttributes
+          : {};
+
+      const params = [
+        sid,
+        codigo,
+        toStr(doc.name ?? doc.nombre, 'Producto'),
+        primaryCategory,
+        toNullableStr(doc.subcategory ?? doc.subcategoria),
+        toNullableStr(doc.brand ?? doc.marca),
+        toStr(doc.unit ?? doc.unidad, 'UND'),
+        toNullableStr(doc.bodega),
+        toNum(doc.price ?? doc.precioVenta, 0),
+        toNum(doc.wholesalePrice ?? doc.precioMayoreo, 0),
+        toNum(doc.creditPrice ?? doc.precioCredito, 0),
+        toNum(doc.cost ?? doc.costoUnitario, 0),
+        toStr(doc.taxType ?? doc.tipoImpuesto, 'sin_iva'),
+        toNum(doc.taxRate ?? doc.tasaImpuesto, 0),
+        stockVal,
+        minStockVal,
+        maxStockVal,
+        toNullableStr(doc.description ?? doc.descripcion),
+        toNullableStr(doc.gender ?? doc.genero),
+        toNullableStr(doc.concentration ?? doc.concentracion),
+        toNullableStr(doc.size ?? doc.tamano),
+        parsedSizeMl,
+        toNullableStr(doc.olfactoryFamily ?? doc.familiaOlfativa),
+        toNullableStr(doc.topNotes ?? doc.notasSalida),
+        toNullableStr(doc.heartNotes ?? doc.notasCorazon),
+        toNullableStr(doc.baseNotes ?? doc.notasFondo),
+        toJsonSafe(Array.isArray(doc.mainAccords) ? doc.mainAccords : []) || '[]',
+        toJsonSafe(Array.isArray(doc.recommendedSeason) ? doc.recommendedSeason : []) || '[]',
+        toJsonSafe(Array.isArray(doc.usageOccasion) ? doc.usageOccasion : []) || '[]',
+        toJsonSafe(categoriesArr) || '[]',
+        primaryCollection,
+        toJsonSafe(collectionsArr) || '[]',
+        toJsonSafe(collectionIdsArr) || '[]',
+        toJsonSafe(Array.isArray(doc.tags) ? doc.tags : []) || '[]',
+        toNullableStr(doc.mainImage ?? doc.imagenPrincipal),
+        toJsonSafe(Array.isArray(doc.galleryImages) ? doc.galleryImages : []) || '[]',
+        estadoCatalogo,
+        estadoProducto,
+        toJsonSafe(customAttrsObj) || '{}',
+        toTimestamp(doc.archivedAt ?? doc.archivadoEn, false),
+      ];
+
       // Resolver si ya existe por source_id o por codigo único (insensible a mayúsculas/espacios)
       const existing = await ex.query(
         `SELECT id FROM public.productos WHERE TRIM(COALESCE(source_id, '')) = $1 OR LOWER(TRIM(codigo)) = LOWER(TRIM($2)) ORDER BY id ASC LIMIT 1`,
@@ -441,33 +527,39 @@ export async function syncDocumentToRelationalTable(
             tasa_impuesto = $14,
             stock_actual = $15,
             stock_minimo = $16,
+            stock_maximo = $17,
+            descripcion = $18,
+            genero = $19,
+            concentracion = $20,
+            tamano = $21,
+            tamano_ml = $22,
+            familia_olfativa = $23,
+            notas_salida = $24,
+            notas_corazon = $25,
+            notas_fondo = $26,
+            acordes_principales = $27::jsonb,
+            temporadas_recomendadas = $28::jsonb,
+            ocasiones_uso = $29::jsonb,
+            categorias_json = $30::jsonb,
+            coleccion = $31,
+            colecciones_json = $32::jsonb,
+            coleccion_ids_json = $33::jsonb,
+            etiquetas_json = $34::jsonb,
+            imagen_principal = $35,
+            galeria_imagenes_json = $36::jsonb,
+            estado_catalogo = $37,
+            estado_producto = $38,
+            atributos_personalizados_json = $39::jsonb,
+            archivado_en = $40,
             updated_at = NOW()
-           WHERE id = $17`,
-          [
-            sid,
-            codigo,
-            toStr(doc.name ?? doc.nombre, 'Producto'),
-            toStr(doc.category ?? doc.categoria, 'General'),
-            toNullableStr(doc.subcategory ?? doc.subcategoria),
-            toNullableStr(doc.brand ?? doc.marca),
-            toStr(doc.unit ?? doc.unidad, 'UND'),
-            toNullableStr(doc.bodega),
-            toNum(doc.price ?? doc.precioVenta, 0),
-            toNum(doc.wholesalePrice ?? doc.precioMayoreo, 0),
-            toNum(doc.creditPrice ?? doc.precioCredito, 0),
-            toNum(doc.cost ?? doc.costoUnitario, 0),
-            toStr(doc.taxType ?? doc.tipoImpuesto, 'sin_iva'),
-            toNum(doc.taxRate ?? doc.tasaImpuesto, 0),
-            toNum(doc.stock ?? doc.stockActual, 0),
-            toNum(doc.minStock ?? doc.stockMinimo, 5),
-            existing.rows[0].id,
-          ]
+           WHERE id = $41`,
+          [...params, existing.rows[0].id]
         );
       } else {
         await ex.query(
           `INSERT INTO public.productos
-            (source_id, codigo, nombre, categoria, subcategoria, marca, unidad, bodega, precio_venta, precio_mayoreo, precio_credito, costo_unitario, tipo_impuesto, tasa_impuesto, stock_actual, stock_minimo, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+            (source_id, codigo, nombre, categoria, subcategoria, marca, unidad, bodega, precio_venta, precio_mayoreo, precio_credito, costo_unitario, tipo_impuesto, tasa_impuesto, stock_actual, stock_minimo, stock_maximo, descripcion, genero, concentracion, tamano, tamano_ml, familia_olfativa, notas_salida, notas_corazon, notas_fondo, acordes_principales, temporadas_recomendadas, ocasiones_uso, categorias_json, coleccion, colecciones_json, coleccion_ids_json, etiquetas_json, imagen_principal, galeria_imagenes_json, estado_catalogo, estado_producto, atributos_personalizados_json, archivado_en, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::jsonb,$28::jsonb,$29::jsonb,$30::jsonb,$31,$32::jsonb,$33::jsonb,$34::jsonb,$35,$36::jsonb,$37,$38,$39::jsonb,$40,NOW())
            ON CONFLICT (source_id) DO UPDATE SET
             codigo = EXCLUDED.codigo,
             nombre = EXCLUDED.nombre,
@@ -484,25 +576,32 @@ export async function syncDocumentToRelationalTable(
             tasa_impuesto = EXCLUDED.tasa_impuesto,
             stock_actual = EXCLUDED.stock_actual,
             stock_minimo = EXCLUDED.stock_minimo,
+            stock_maximo = EXCLUDED.stock_maximo,
+            descripcion = EXCLUDED.descripcion,
+            genero = EXCLUDED.genero,
+            concentracion = EXCLUDED.concentracion,
+            tamano = EXCLUDED.tamano,
+            tamano_ml = EXCLUDED.tamano_ml,
+            familia_olfativa = EXCLUDED.familia_olfativa,
+            notas_salida = EXCLUDED.notas_salida,
+            notas_corazon = EXCLUDED.notas_corazon,
+            notas_fondo = EXCLUDED.notas_fondo,
+            acordes_principales = EXCLUDED.acordes_principales,
+            temporadas_recomendadas = EXCLUDED.temporadas_recomendadas,
+            ocasiones_uso = EXCLUDED.ocasiones_uso,
+            categorias_json = EXCLUDED.categorias_json,
+            coleccion = EXCLUDED.coleccion,
+            colecciones_json = EXCLUDED.colecciones_json,
+            coleccion_ids_json = EXCLUDED.coleccion_ids_json,
+            etiquetas_json = EXCLUDED.etiquetas_json,
+            imagen_principal = EXCLUDED.imagen_principal,
+            galeria_imagenes_json = EXCLUDED.galeria_imagenes_json,
+            estado_catalogo = EXCLUDED.estado_catalogo,
+            estado_producto = EXCLUDED.estado_producto,
+            atributos_personalizados_json = EXCLUDED.atributos_personalizados_json,
+            archivado_en = EXCLUDED.archivado_en,
             updated_at = NOW()`,
-          [
-            sid,
-            codigo,
-            toStr(doc.name ?? doc.nombre, 'Producto'),
-            toStr(doc.category ?? doc.categoria, 'General'),
-            toNullableStr(doc.subcategory ?? doc.subcategoria),
-            toNullableStr(doc.brand ?? doc.marca),
-            toStr(doc.unit ?? doc.unidad, 'UND'),
-            toNullableStr(doc.bodega),
-            toNum(doc.price ?? doc.precioVenta, 0),
-            toNum(doc.wholesalePrice ?? doc.precioMayoreo, 0),
-            toNum(doc.creditPrice ?? doc.precioCredito, 0),
-            toNum(doc.cost ?? doc.costoUnitario, 0),
-            toStr(doc.taxType ?? doc.tipoImpuesto, 'sin_iva'),
-            toNum(doc.taxRate ?? doc.tasaImpuesto, 0),
-            toNum(doc.stock ?? doc.stockActual, 0),
-            toNum(doc.minStock ?? doc.stockMinimo, 5),
-          ]
+          params
         );
       }
       return;

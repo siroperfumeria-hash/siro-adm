@@ -263,6 +263,29 @@ CREATE TABLE IF NOT EXISTS public.productos (
   stock_actual NUMERIC(12, 2) DEFAULT 0.00,
   stock_minimo NUMERIC(12, 2) DEFAULT 5.00,
   stock_maximo NUMERIC(12, 2) DEFAULT 500.00,
+  descripcion TEXT,
+  genero TEXT,
+  concentracion TEXT,
+  tamano TEXT,
+  tamano_ml NUMERIC(10, 2),
+  familia_olfativa TEXT,
+  notas_salida TEXT,
+  notas_corazon TEXT,
+  notas_fondo TEXT,
+  acordes_principales JSONB DEFAULT '[]'::jsonb,
+  temporadas_recomendadas JSONB DEFAULT '[]'::jsonb,
+  ocasiones_uso JSONB DEFAULT '[]'::jsonb,
+  categorias_json JSONB DEFAULT '[]'::jsonb,
+  coleccion TEXT,
+  colecciones_json JSONB DEFAULT '[]'::jsonb,
+  coleccion_ids_json JSONB DEFAULT '[]'::jsonb,
+  etiquetas_json JSONB DEFAULT '[]'::jsonb,
+  imagen_principal TEXT,
+  galeria_imagenes_json JSONB DEFAULT '[]'::jsonb,
+  estado_catalogo TEXT DEFAULT 'publicado',
+  estado_producto TEXT DEFAULT 'activo',
+  atributos_personalizados_json JSONB DEFAULT '{}'::jsonb,
+  archivado_en TIMESTAMP,
   extra_json JSONB,
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW()
@@ -1404,6 +1427,115 @@ END $$;
 --      (Sincronizado con supabase_siro_catalog_public.sql — sin costos ni códigos privados)
 -- =============================================================================
 
+ALTER TABLE public.productos
+  ADD COLUMN IF NOT EXISTS descripcion TEXT,
+  ADD COLUMN IF NOT EXISTS genero TEXT,
+  ADD COLUMN IF NOT EXISTS concentracion TEXT,
+  ADD COLUMN IF NOT EXISTS tamano TEXT,
+  ADD COLUMN IF NOT EXISTS tamano_ml NUMERIC(10, 2),
+  ADD COLUMN IF NOT EXISTS familia_olfativa TEXT,
+  ADD COLUMN IF NOT EXISTS notas_salida TEXT,
+  ADD COLUMN IF NOT EXISTS notas_corazon TEXT,
+  ADD COLUMN IF NOT EXISTS notas_fondo TEXT,
+  ADD COLUMN IF NOT EXISTS acordes_principales JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS temporadas_recomendadas JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS ocasiones_uso JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS categorias_json JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS coleccion TEXT,
+  ADD COLUMN IF NOT EXISTS colecciones_json JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS coleccion_ids_json JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS etiquetas_json JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS imagen_principal TEXT,
+  ADD COLUMN IF NOT EXISTS galeria_imagenes_json JSONB DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS estado_catalogo TEXT DEFAULT 'publicado',
+  ADD COLUMN IF NOT EXISTS estado_producto TEXT DEFAULT 'activo',
+  ADD COLUMN IF NOT EXISTS atributos_personalizados_json JSONB DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS archivado_en TIMESTAMP;
+
+UPDATE public.productos
+SET
+  descripcion = COALESCE(descripcion, NULLIF(extra_json->>'description', '')),
+  genero = COALESCE(genero, NULLIF(TRIM(extra_json->>'gender'), '')),
+  concentracion = COALESCE(concentracion, NULLIF(TRIM(extra_json->>'concentration'), '')),
+  tamano = COALESCE(tamano, NULLIF(TRIM(extra_json->>'size'), '')),
+  tamano_ml = COALESCE(
+    tamano_ml,
+    CASE WHEN COALESCE(extra_json->>'sizeMl', '') ~ '^[0-9]+(\\.[0-9]+)?$' THEN (extra_json->>'sizeMl')::numeric ELSE NULL END
+  ),
+  familia_olfativa = COALESCE(familia_olfativa, NULLIF(TRIM(extra_json->>'olfactoryFamily'), '')),
+  notas_salida = COALESCE(notas_salida, NULLIF(TRIM(extra_json->>'topNotes'), '')),
+  notas_corazon = COALESCE(notas_corazon, NULLIF(TRIM(extra_json->>'heartNotes'), '')),
+  notas_fondo = COALESCE(notas_fondo, NULLIF(TRIM(extra_json->>'baseNotes'), '')),
+  acordes_principales = CASE
+    WHEN (acordes_principales IS NULL OR acordes_principales = '[]'::jsonb) AND jsonb_typeof(extra_json->'mainAccords') = 'array'
+      THEN extra_json->'mainAccords'
+    ELSE COALESCE(acordes_principales, '[]'::jsonb)
+  END,
+  temporadas_recomendadas = CASE
+    WHEN (temporadas_recomendadas IS NULL OR temporadas_recomendadas = '[]'::jsonb) AND jsonb_typeof(extra_json->'recommendedSeason') = 'array'
+      THEN extra_json->'recommendedSeason'
+    ELSE COALESCE(temporadas_recomendadas, '[]'::jsonb)
+  END,
+  ocasiones_uso = CASE
+    WHEN (ocasiones_uso IS NULL OR ocasiones_uso = '[]'::jsonb) AND jsonb_typeof(extra_json->'usageOccasion') = 'array'
+      THEN extra_json->'usageOccasion'
+    ELSE COALESCE(ocasiones_uso, '[]'::jsonb)
+  END,
+  categorias_json = CASE
+    WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'categories') = 'array'
+      THEN extra_json->'categories'
+    WHEN (categorias_json IS NULL OR categorias_json = '[]'::jsonb) AND NULLIF(TRIM(COALESCE(categoria, '')), '') IS NOT NULL
+      THEN jsonb_build_array(TRIM(categoria))
+    ELSE COALESCE(categorias_json, '[]'::jsonb)
+  END,
+  coleccion = COALESCE(coleccion, NULLIF(TRIM(extra_json->>'collection'), '')),
+  colecciones_json = CASE
+    WHEN (colecciones_json IS NULL OR colecciones_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collections') = 'array'
+      THEN extra_json->'collections'
+    ELSE COALESCE(colecciones_json, '[]'::jsonb)
+  END,
+  coleccion_ids_json = CASE
+    WHEN (coleccion_ids_json IS NULL OR coleccion_ids_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'collectionIds') = 'array'
+      THEN extra_json->'collectionIds'
+    ELSE COALESCE(coleccion_ids_json, '[]'::jsonb)
+  END,
+  etiquetas_json = CASE
+    WHEN (etiquetas_json IS NULL OR etiquetas_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'tags') = 'array'
+      THEN extra_json->'tags'
+    ELSE COALESCE(etiquetas_json, '[]'::jsonb)
+  END,
+  imagen_principal = COALESCE(imagen_principal, NULLIF(TRIM(extra_json->>'mainImage'), '')),
+  galeria_imagenes_json = CASE
+    WHEN (galeria_imagenes_json IS NULL OR galeria_imagenes_json = '[]'::jsonb) AND jsonb_typeof(extra_json->'galleryImages') = 'array'
+      THEN extra_json->'galleryImages'
+    ELSE COALESCE(galeria_imagenes_json, '[]'::jsonb)
+  END,
+  estado_catalogo = COALESCE(
+    NULLIF(TRIM(estado_catalogo), ''),
+    CASE
+      WHEN LOWER(TRIM(COALESCE(extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+        THEN LOWER(TRIM(extra_json->>'catalogStatus'))
+      WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
+      WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
+      ELSE 'publicado'
+    END
+  ),
+  estado_producto = COALESCE(
+    NULLIF(TRIM(estado_producto), ''),
+    CASE
+      WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('activo', 'borrador', 'archivado', 'agotado')
+        THEN LOWER(TRIM(extra_json->>'productStatus'))
+      WHEN COALESCE(stock_actual, 0) <= 0 THEN 'agotado'
+      ELSE 'activo'
+    END
+  ),
+  atributos_personalizados_json = CASE
+    WHEN (atributos_personalizados_json IS NULL OR atributos_personalizados_json = '{}'::jsonb) AND jsonb_typeof(extra_json->'customAttributes') = 'object'
+      THEN extra_json->'customAttributes'
+    ELSE COALESCE(atributos_personalizados_json, '{}'::jsonb)
+  END
+WHERE extra_json IS NOT NULL;
+
 DROP VIEW IF EXISTS public.catalogo_productos_siro;
 CREATE VIEW public.catalogo_productos_siro AS
 SELECT
@@ -1411,12 +1543,14 @@ SELECT
   p.codigo AS code,
   p.nombre AS name,
   COALESCE(NULLIF(TRIM(p.marca), ''), NULLIF(TRIM(p.extra_json->>'brand'), ''), 'SIRO') AS brand,
-  COALESCE(p.extra_json->>'description', '') AS description,
+  COALESCE(p.descripcion, p.extra_json->>'description', '') AS description,
   COALESCE(p.precio_venta, 0)::NUMERIC(12, 2) AS price,
   GREATEST(0, COALESCE(p.stock_actual, 0))::NUMERIC(12, 2) AS stock,
   (COALESCE(p.stock_actual, 0) > 0) AS available,
   p.categoria AS category,
   CASE
+    WHEN jsonb_typeof(p.categorias_json) = 'array' AND jsonb_array_length(p.categorias_json) > 0
+      THEN p.categorias_json
     WHEN jsonb_typeof(p.extra_json->'categories') = 'array'
       THEN p.extra_json->'categories'
     WHEN NULLIF(TRIM(COALESCE(p.categoria, '')), '') IS NOT NULL
@@ -1425,45 +1559,59 @@ SELECT
   END AS categories,
   COALESCE(
     NULLIF(TRIM(rc.first_collection_name), ''),
+    NULLIF(TRIM(COALESCE(p.coleccion, '')), ''),
     NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '')
   ) AS collection,
   COALESCE(rc.collection_names, '[]'::jsonb) AS collections,
   COALESCE(rc.collection_ids, '[]'::jsonb) AS collection_ids,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'gender', '')), '') AS gender,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'concentration', '')), '') AS concentration,
+  NULLIF(TRIM(COALESCE(p.genero, p.extra_json->>'gender', '')), '') AS gender,
+  NULLIF(TRIM(COALESCE(p.concentracion, p.extra_json->>'concentration', '')), '') AS concentration,
   COALESCE(
-    NULLIF(TRIM(COALESCE(p.extra_json->>'size', '')), ''),
+    NULLIF(TRIM(COALESCE(p.tamano, p.extra_json->>'size', '')), ''),
     CASE
-      WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\.[0-9]+)?$'
+      WHEN p.tamano_ml IS NOT NULL AND p.tamano_ml > 0
+        THEN TRIM(p.tamano_ml::TEXT) || ' ml'
+      WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\\.[0-9]+)?$'
         THEN TRIM(p.extra_json->>'sizeMl') || ' ml'
       ELSE NULL
     END
   ) AS size,
+  COALESCE(
+    p.tamano_ml,
+    CASE
+      WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+        THEN (p.extra_json->>'sizeMl')::NUMERIC
+      ELSE NULL
+    END
+  ) AS size_ml,
+  NULLIF(TRIM(COALESCE(p.familia_olfativa, p.extra_json->>'olfactoryFamily', '')), '') AS olfactory_family,
+  NULLIF(TRIM(COALESCE(p.notas_salida, p.extra_json->>'topNotes', '')), '') AS top_notes,
+  NULLIF(TRIM(COALESCE(p.notas_corazon, p.extra_json->>'heartNotes', '')), '') AS heart_notes,
+  NULLIF(TRIM(COALESCE(p.notas_fondo, p.extra_json->>'baseNotes', '')), '') AS base_notes,
   CASE
-    WHEN COALESCE(p.extra_json->>'sizeMl', '') ~ '^[0-9]+(\.[0-9]+)?$'
-      THEN (p.extra_json->>'sizeMl')::NUMERIC
-    ELSE NULL
-  END AS size_ml,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'olfactoryFamily', '')), '') AS olfactory_family,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'topNotes', '')), '') AS top_notes,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'heartNotes', '')), '') AS heart_notes,
-  NULLIF(TRIM(COALESCE(p.extra_json->>'baseNotes', '')), '') AS base_notes,
-  CASE
+    WHEN jsonb_typeof(p.acordes_principales) = 'array' AND jsonb_array_length(p.acordes_principales) > 0
+      THEN p.acordes_principales
     WHEN jsonb_typeof(p.extra_json->'mainAccords') = 'array'
       THEN p.extra_json->'mainAccords'
     ELSE '[]'::jsonb
   END AS main_accords,
   CASE
+    WHEN jsonb_typeof(p.temporadas_recomendadas) = 'array' AND jsonb_array_length(p.temporadas_recomendadas) > 0
+      THEN p.temporadas_recomendadas
     WHEN jsonb_typeof(p.extra_json->'recommendedSeason') = 'array'
       THEN p.extra_json->'recommendedSeason'
     ELSE '[]'::jsonb
   END AS recommended_season,
   CASE
+    WHEN jsonb_typeof(p.ocasiones_uso) = 'array' AND jsonb_array_length(p.ocasiones_uso) > 0
+      THEN p.ocasiones_uso
     WHEN jsonb_typeof(p.extra_json->'usageOccasion') = 'array'
       THEN p.extra_json->'usageOccasion'
     ELSE '[]'::jsonb
   END AS usage_occasion,
   CASE
+    WHEN jsonb_typeof(p.etiquetas_json) = 'array' AND jsonb_array_length(p.etiquetas_json) > 0
+      THEN p.etiquetas_json
     WHEN jsonb_typeof(p.extra_json->'tags') = 'array'
       THEN p.extra_json->'tags'
     ELSE '[]'::jsonb
@@ -1471,10 +1619,16 @@ SELECT
   CASE
     WHEN m_main.id IS NOT NULL
       THEN 'data:' || m_main.mime_type || ';base64,' || REPLACE(ENCODE(m_main.binary_data, 'base64'), E'\n', '')
-    ELSE NULLIF(TRIM(COALESCE(p.extra_json->>'mainImage', '')), '')
+    ELSE NULLIF(TRIM(COALESCE(p.imagen_principal, p.extra_json->>'mainImage', '')), '')
   END AS main_image,
   CASE
-    WHEN jsonb_typeof(p.extra_json->'galleryImages') = 'array'
+    WHEN jsonb_typeof(
+      CASE
+        WHEN jsonb_typeof(p.galeria_imagenes_json) = 'array' AND jsonb_array_length(p.galeria_imagenes_json) > 0
+          THEN p.galeria_imagenes_json
+        ELSE p.extra_json->'galleryImages'
+      END
+    ) = 'array'
       THEN COALESCE(
         (
           SELECT jsonb_agg(
@@ -1494,22 +1648,32 @@ SELECT
             END
             ORDER BY elem.ord
           )
-          FROM jsonb_array_elements(p.extra_json->'galleryImages') WITH ORDINALITY AS elem(val, ord)
+          FROM jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(p.galeria_imagenes_json) = 'array' AND jsonb_array_length(p.galeria_imagenes_json) > 0
+                THEN p.galeria_imagenes_json
+              ELSE p.extra_json->'galleryImages'
+            END
+          ) WITH ORDINALITY AS elem(val, ord)
         ),
         '[]'::jsonb
       )
     ELSE '[]'::jsonb
   END AS gallery_images,
   CASE
+    WHEN LOWER(TRIM(COALESCE(p.estado_catalogo, ''))) IN ('borrador', 'publicado', 'archivado')
+      THEN LOWER(TRIM(p.estado_catalogo))
     WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
       THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
-    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+    WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'borrador'
       THEN 'borrador'
-    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+    WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'archivado'
       THEN 'archivado'
     ELSE 'publicado'
   END AS catalog_status,
   CASE
+    WHEN jsonb_typeof(p.atributos_personalizados_json) = 'object' AND p.atributos_personalizados_json <> '{}'::jsonb
+      THEN p.atributos_personalizados_json
     WHEN jsonb_typeof(p.extra_json->'customAttributes') = 'object'
       THEN p.extra_json->'customAttributes'
     ELSE '{}'::jsonb
@@ -1517,8 +1681,8 @@ SELECT
   p.updated_at
 FROM public.productos p
 LEFT JOIN public.siro_media m_main
-  ON TRIM(COALESCE(p.extra_json->>'mainImage', '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
- AND m_main.id = SUBSTRING(TRIM(p.extra_json->>'mainImage') FROM 'img_[a-f0-9]{16,40}$')
+  ON TRIM(COALESCE(p.imagen_principal, p.extra_json->>'mainImage', '')) ~ '^/api/catalog/v1/media/img_[a-f0-9]{16,40}$'
+ AND m_main.id = SUBSTRING(TRIM(COALESCE(p.imagen_principal, p.extra_json->>'mainImage', '')) FROM 'img_[a-f0-9]{16,40}$')
 LEFT JOIN LATERAL (
   WITH matched_cols AS (
     SELECT
@@ -1548,6 +1712,7 @@ LEFT JOIN LATERAL (
           SELECT 1
           FROM jsonb_array_elements_text(
             CASE
+              WHEN jsonb_typeof(p.coleccion_ids_json) = 'array' AND jsonb_array_length(p.coleccion_ids_json) > 0 THEN p.coleccion_ids_json
               WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array' THEN p.extra_json->'collectionIds'
               ELSE '[]'::jsonb
             END
@@ -1562,6 +1727,7 @@ LEFT JOIN LATERAL (
           SELECT 1
           FROM jsonb_array_elements_text(
             CASE
+              WHEN jsonb_typeof(p.colecciones_json) = 'array' AND jsonb_array_length(p.colecciones_json) > 0 THEN p.colecciones_json
               WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
               ELSE '[]'::jsonb
             END
@@ -1575,8 +1741,8 @@ LEFT JOIN LATERAL (
             )
         )
         OR (
-          NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
-          AND LOWER(TRIM(p.extra_json->>'collection')) IN (
+          NULLIF(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')), '') IS NOT NULL
+          AND LOWER(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', ''))) IN (
             LOWER(TRIM(COALESCE(c.source_id, ''))),
             LOWER(TRIM(c.id::TEXT)),
             LOWER(TRIM(COALESCE(c.name, ''))),
@@ -1593,6 +1759,7 @@ LEFT JOIN LATERAL (
     SELECT TRIM(e.val) AS name, 1 AS src_ord, 999999 AS ord1, e.ord::INT AS ord2
     FROM jsonb_array_elements_text(
       CASE
+        WHEN jsonb_typeof(p.colecciones_json) = 'array' AND jsonb_array_length(p.colecciones_json) > 0 THEN p.colecciones_json
         WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
         ELSE '[]'::jsonb
       END
@@ -1604,12 +1771,12 @@ LEFT JOIN LATERAL (
            OR LOWER(mc.col_id) = LOWER(TRIM(e.val))
       )
     UNION ALL
-    SELECT TRIM(p.extra_json->>'collection') AS name, 2 AS src_ord, 999999 AS ord1, 0 AS ord2
-    WHERE NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
+    SELECT TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')) AS name, 2 AS src_ord, 999999 AS ord1, 0 AS ord2
+    WHERE NULLIF(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')), '') IS NOT NULL
       AND NOT EXISTS (
         SELECT 1 FROM matched_cols mc
-        WHERE LOWER(mc.col_name) = LOWER(TRIM(p.extra_json->>'collection'))
-           OR LOWER(mc.col_id) = LOWER(TRIM(p.extra_json->>'collection'))
+        WHERE LOWER(mc.col_name) = LOWER(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')))
+           OR LOWER(mc.col_id) = LOWER(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')))
       )
   ),
   dedup_names AS (
@@ -1624,11 +1791,13 @@ LEFT JOIN LATERAL (
 ) rc ON TRUE
 WHERE (
   CASE
+    WHEN LOWER(TRIM(COALESCE(p.estado_catalogo, ''))) IN ('borrador', 'publicado', 'archivado')
+      THEN LOWER(TRIM(p.estado_catalogo))
     WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
       THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
-    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+    WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'borrador'
       THEN 'borrador'
-    WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+    WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'archivado'
       THEN 'archivado'
     ELSE 'publicado'
   END
@@ -1675,11 +1844,13 @@ SELECT
         ) ord_match ON TRUE
         WHERE (
           CASE
+            WHEN LOWER(TRIM(COALESCE(p.estado_catalogo, ''))) IN ('borrador', 'publicado', 'archivado')
+              THEN LOWER(TRIM(p.estado_catalogo))
             WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
               THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
-            WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador'
+            WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'borrador'
               THEN 'borrador'
-            WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado'
+            WHEN LOWER(TRIM(COALESCE(p.estado_producto, p.extra_json->>'productStatus', ''))) = 'archivado'
               THEN 'archivado'
             ELSE 'publicado'
           END
@@ -1690,6 +1861,7 @@ SELECT
               SELECT 1
               FROM jsonb_array_elements_text(
                 CASE
+                  WHEN jsonb_typeof(p.coleccion_ids_json) = 'array' AND jsonb_array_length(p.coleccion_ids_json) > 0 THEN p.coleccion_ids_json
                   WHEN jsonb_typeof(p.extra_json->'collectionIds') = 'array' THEN p.extra_json->'collectionIds'
                   ELSE '[]'::jsonb
                 END
@@ -1704,6 +1876,7 @@ SELECT
               SELECT 1
               FROM jsonb_array_elements_text(
                 CASE
+                  WHEN jsonb_typeof(p.colecciones_json) = 'array' AND jsonb_array_length(p.colecciones_json) > 0 THEN p.colecciones_json
                   WHEN jsonb_typeof(p.extra_json->'collections') = 'array' THEN p.extra_json->'collections'
                   ELSE '[]'::jsonb
                 END
@@ -1717,8 +1890,8 @@ SELECT
                 )
             )
             OR (
-              NULLIF(TRIM(COALESCE(p.extra_json->>'collection', '')), '') IS NOT NULL
-              AND LOWER(TRIM(p.extra_json->>'collection')) IN (
+              NULLIF(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', '')), '') IS NOT NULL
+              AND LOWER(TRIM(COALESCE(p.coleccion, p.extra_json->>'collection', ''))) IN (
                 LOWER(TRIM(COALESCE(c.source_id, ''))),
                 LOWER(TRIM(c.id::TEXT)),
                 LOWER(TRIM(COALESCE(c.name, ''))),

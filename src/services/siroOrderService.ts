@@ -539,13 +539,20 @@ export async function createAtomicWebOrder(
             `UPDATE public.productos
              SET
                stock_actual = $1,
+               estado_producto = CASE
+                 WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                   THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                 WHEN $1::numeric <= 0
+                   THEN 'agotado'
+                 ELSE 'activo'
+               END,
                updated_at = NOW(),
                extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
                  'stock', $1::numeric,
                  'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                  'productStatus', CASE
-                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                     THEN extra_json->>'productStatus'
+                   WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                     THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
                    WHEN $1::numeric <= 0
                      THEN 'agotado'
                    ELSE 'activo'
