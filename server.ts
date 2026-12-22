@@ -240,11 +240,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<express
 
   app.disable('x-powered-by');
 
-  // Evitar caché en Vercel Edge / navegadores para lecturas y escrituras de /api/*
-  app.use('/api', (_req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
+  // Evitar caché en Vercel Edge / CDN / navegadores para lecturas y escrituras de /api/* (excepto media SHA-256 inmutable)
+  app.use('/api', (req, res, next) => {
+    if (!req.path.startsWith('/catalog/v1/media/')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
     next();
   });
 

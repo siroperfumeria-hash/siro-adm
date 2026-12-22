@@ -704,6 +704,33 @@ async function runLiveApiAndWsTests() {
         !stillInAnyCol,
       'DELETE /api/siro/products/:id elimina el producto y limpia sus referencias en colecciones y catálogo público'
     );
+
+    // Validar encabezados estrictos anti-caché en /api/catalog/v1/* y endpoint de sincronización/limpieza
+    const cacheCtrl = String(afterDelPubRes.headers.get('cache-control') || '').toLowerCase();
+    const cdnCacheCtrl = String(afterDelPubRes.headers.get('cdn-cache-control') || '').toLowerCase();
+    const vercelCacheCtrl = String(afterDelPubRes.headers.get('vercel-cdn-cache-control') || '').toLowerCase();
+    assert(
+      cacheCtrl.includes('no-store') && cdnCacheCtrl === 'no-store' && vercelCacheCtrl === 'no-store',
+      'GET /api/catalog/v1/products responde con Cache-Control/CDN no-store'
+    );
+
+    const refreshRes = await fetch(`${baseUrl}/api/siro/catalog/sync-refresh`, {
+      method: 'POST',
+      headers: authJsonHeaders,
+    });
+    const refreshBody = await refreshRes.json();
+    const refreshViews = Array.isArray(refreshBody?.views) ? refreshBody.views.map((v: any) => v.view) : [];
+    assert(
+      refreshRes.status === 200 &&
+        refreshBody?.ok === true &&
+        refreshBody?.allInSync === true &&
+        refreshViews.includes('catalogo_productos_siro') &&
+        refreshViews.includes('catalogo_colecciones_siro') &&
+        refreshViews.includes('catalogo_categorias_siro') &&
+        refreshViews.includes('catalogo_atributos_siro') &&
+        refreshViews.includes('catalogo_siro_club_premios'),
+      'POST /api/siro/catalog/sync-refresh verifica las 5 vistas públicas y limpia caché'
+    );
   } finally {
     if (child.pid) {
       try {

@@ -16,6 +16,7 @@ export async function siroApiFetch<T = any>(
 
   const res = await fetch(url, {
     credentials: 'same-origin',
+    cache: 'no-store',
     ...options,
     headers: mergedHeaders,
   });

@@ -1833,4 +1833,7 @@ INSERT INTO public.sigma_schema_migrations (version)
 VALUES ('20261220191500_siro_web_orders')
 ON CONFLICT (version) DO NOTHING;
 
+-- Forzar recarga inmediata de la caché de esquema de Supabase PostgREST
+NOTIFY pgrst, 'reload schema';
+
 COMMIT;

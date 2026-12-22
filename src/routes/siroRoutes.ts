@@ -3225,10 +3225,248 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     }
   );
 
+  // Sincronización forzada de vistas públicas y limpieza de caché (PostgREST + extra_json + tiempo real)
+  router.post(
+    '/siro/catalog/sync-refresh',
+    requireAuth,
+    requireRoleOrFunction(
+      ['ADMINISTRADOR'],
+      ['catalogo_api.ver', 'productos.ver', 'productos.editar', 'inventario.ajustes', 'colecciones.ver', 'siro_club.ver']
+    ),
+    async (req: AuthRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+
+      const pool = deps.getPool();
+      const nowIso = new Date().toISOString();
+      let postgrestReloaded = false;
+      let reconciledProducts = 0;
+      const warnings: string[] = [];
+
+      interface ViewCheck {
+        view: string;
+        label: string;
+        viewExists: boolean;
+        baseCount: number;
+        viewCount: number | null;
+        inSync: boolean;
+        error?: string;
+      }
+
+      const views: ViewCheck[] = [];
+
+      try {
+        if (pool) {
+          // 1. Reconciliar filas de productos cuyo extra_json.stock o productStatus quedó desfasado vs stock_actual
+          const recRes = await pool.query(
+            `UPDATE public.productos
+             SET
+               updated_at = NOW(),
+               extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                 'stock', COALESCE(stock_actual, 0),
+                 'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                 'productStatus', CASE
+                   WHEN LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                     THEN extra_json->>'productStatus'
+                   WHEN COALESCE(stock_actual, 0) <= 0
+                     THEN 'agotado'
+                   ELSE 'activo'
+                 END
+               )
+             WHERE
+               extra_json IS NULL
+               OR COALESCE(extra_json->>'stock', '') !~ '^-?[0-9]+(\\.[0-9]+)?$'
+               OR (extra_json->>'stock')::numeric IS DISTINCT FROM COALESCE(stock_actual, 0)
+               OR (
+                 LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) NOT IN ('archivado', 'borrador')
+                 AND (
+                   (COALESCE(stock_actual, 0) <= 0 AND LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'agotado')
+                   OR (COALESCE(stock_actual, 0) > 0 AND LOWER(TRIM(COALESCE(extra_json->>'productStatus', ''))) <> 'activo')
+                 )
+               )`
+          );
+          reconciledProducts = Number(recRes.rowCount || 0);
+
+          // 2. Forzar recarga inmediata de caché de esquema en Supabase PostgREST
+          try {
+            await pool.query(`NOTIFY pgrst, 'reload schema'`);
+            postgrestReloaded = true;
+          } catch (notifyErr: any) {
+            warnings.push(`No se pudo enviar NOTIFY pgrst: ${notifyErr?.message || 'sin permiso'}`);
+          }
+
+          // 3. Auditar conteo en vivo de las 5 vistas públicas vs sus tablas base
+          const checks: Array<{ view: string; label: string; baseSql: string }> = [
+            {
+              view: 'catalogo_productos_siro',
+              label: 'Productos publicados',
+              baseSql: `SELECT COUNT(*)::int AS cnt FROM public.productos p
+                        WHERE (CASE
+                          WHEN LOWER(TRIM(COALESCE(p.extra_json->>'catalogStatus', ''))) IN ('borrador', 'publicado', 'archivado')
+                            THEN LOWER(TRIM(p.extra_json->>'catalogStatus'))
+                          WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'borrador' THEN 'borrador'
+                          WHEN LOWER(TRIM(COALESCE(p.extra_json->>'productStatus', ''))) = 'archivado' THEN 'archivado'
+                          ELSE 'publicado'
+                        END) = 'publicado'`,
+            },
+            {
+              view: 'catalogo_colecciones_siro',
+              label: 'Colecciones activas',
+              baseSql: `SELECT COUNT(*)::int AS cnt FROM public.siro_collections WHERE COALESCE(is_active, TRUE) = TRUE`,
+            },
+            {
+              view: 'catalogo_categorias_siro',
+              label: 'Categorías activas',
+              baseSql: `SELECT COUNT(*)::int AS cnt FROM public.siro_categories WHERE COALESCE(is_active, TRUE) = TRUE`,
+            },
+            {
+              view: 'catalogo_atributos_siro',
+              label: 'Atributos activos',
+              baseSql: `SELECT COUNT(*)::int AS cnt FROM public.siro_attributes WHERE COALESCE(is_active, TRUE) = TRUE`,
+            },
+            {
+              view: 'catalogo_siro_club_premios',
+              label: 'Premios SIRO CLUB activos',
+              baseSql: `SELECT COUNT(*)::int AS cnt FROM public.siro_club_prizes WHERE UPPER(TRIM(COALESCE(status, ''))) = 'ACTIVO'`,
+            },
+          ];
+
+          for (const ch of checks) {
+            let baseCount = 0;
+            try {
+              const bRes = await pool.query(ch.baseSql);
+              baseCount = Number(bRes.rows?.[0]?.cnt || 0);
+            } catch (bErr: any) {
+              warnings.push(`Error contando tabla base para ${ch.view}: ${bErr?.message || 'desconocido'}`);
+            }
+
+            try {
+              const vRes = await pool.query(`SELECT COUNT(*)::int AS cnt FROM public.${ch.view}`);
+              const viewCount = Number(vRes.rows?.[0]?.cnt || 0);
+              const inSync = viewCount === baseCount;
+              if (!inSync) {
+                warnings.push(`La vista ${ch.view} tiene ${viewCount} fila(s) y la tabla base tiene ${baseCount}.`);
+              }
+              views.push({
+                view: ch.view,
+                label: ch.label,
+                viewExists: true,
+                baseCount,
+                viewCount,
+                inSync,
+              });
+            } catch (vErr: any) {
+              const errMsg = vErr?.message || 'Vista no disponible';
+              warnings.push(`La vista public.${ch.view} no respondió: ejecuta supabase_siro_catalog_public.sql en Supabase.`);
+              views.push({
+                view: ch.view,
+                label: ch.label,
+                viewExists: false,
+                baseCount,
+                viewCount: null,
+                inSync: false,
+                error: errMsg,
+              });
+            }
+          }
+        } else {
+          const [products, collections, categories, attributes, prizes] = await Promise.all([
+            deps.getCollectionData('productos') as Promise<Product[]>,
+            deps.getCollectionData('siro_collections') as Promise<SiroCollection[]>,
+            deps.getCollectionData('siro_categories') as Promise<SiroCategory[]>,
+            deps.getCollectionData('siro_attributes') as Promise<SiroAttribute[]>,
+            deps.getCollectionData('siro_club_prizes') as Promise<SiroClubPrize[]>,
+          ]);
+          const localPairs: Array<{ view: string; label: string; count: number }> = [
+            {
+              view: 'catalogo_productos_siro',
+              label: 'Productos publicados',
+              count: products.filter((p) => resolveEffectiveCatalogStatus(p) === 'publicado').length,
+            },
+            {
+              view: 'catalogo_colecciones_siro',
+              label: 'Colecciones activas',
+              count: collections.filter((c) => c.isActive !== false).length,
+            },
+            {
+              view: 'catalogo_categorias_siro',
+              label: 'Categorías activas',
+              count: categories.filter((c) => c.isActive !== false).length,
+            },
+            {
+              view: 'catalogo_atributos_siro',
+              label: 'Atributos activos',
+              count: attributes.filter((a) => a.isActive !== false).length,
+            },
+            {
+              view: 'catalogo_siro_club_premios',
+              label: 'Premios SIRO CLUB activos',
+              count: prizes.filter((pr) => String(pr.status || '').toUpperCase() === 'ACTIVO').length,
+            },
+          ];
+          for (const lp of localPairs) {
+            views.push({
+              view: lp.view,
+              label: lp.label,
+              viewExists: true,
+              baseCount: lp.count,
+              viewCount: lp.count,
+              inSync: true,
+            });
+          }
+        }
+
+        // 4. Notificar en tiempo real a todos los clientes conectados para refrescar sus datos
+        const actor = req.user?.email || 'system';
+        const domains: SiroRealtimeDomain[] = [
+          'products',
+          'inventory',
+          'collections',
+          'categories',
+          'attributes',
+          'siro_club',
+        ];
+        for (const domain of domains) {
+          emitRealtime(domain, 'cache_cleared', undefined, actor, 'Limpieza de caché y verificación de vistas');
+        }
+
+        const allInSync = views.every((v) => v.inSync);
+        res.json({
+          ok: true,
+          mode: pool ? 'postgres' : 'local',
+          allInSync,
+          postgrestReloaded,
+          reconciledProducts,
+          views,
+          warnings,
+          checkedAt: nowIso,
+        });
+      } catch (e: any) {
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error verificando vistas públicas y limpiando caché') });
+      }
+    }
+  );
+
   // ===========================================================================
   // 9. API EXTERNA PARA CATÁLOGO DIGITAL SIRO (/api/catalog/v1/*)
   //    Nunca expone precios de costo internos ni información privada contable.
   // ===========================================================================
+  router.use('/catalog/v1', (req: Request, res: Response, next) => {
+    if (!req.path.startsWith('/media/')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Vercel-CDN-Cache-Control', 'no-store');
+      res.setHeader('Surrogate-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
   router.get('/catalog/v1/products', async (req: Request, res: Response) => {
     if (!checkCatalogApiKey(req, res)) return;
     try {

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, Play, Radio, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Copy, Play, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
 import { siroApiFetch } from '../lib/siroApi';
 import { useSiroRealtime } from '../hooks/useSiroRealtime';
 
@@ -13,6 +13,27 @@ const CATALOG_ENDPOINTS = [
   { method: 'POST', path: '/api/catalog/v1/club/redeem', desc: 'Canjear premio de código SIRO CLUB.' },
 ];
 
+interface ViewSyncItem {
+  view: string;
+  label: string;
+  viewExists: boolean;
+  baseCount: number;
+  viewCount: number | null;
+  inSync: boolean;
+  error?: string;
+}
+
+interface SyncRefreshReport {
+  ok: boolean;
+  mode: 'postgres' | 'local';
+  allInSync: boolean;
+  postgrestReloaded: boolean;
+  reconciledProducts: number;
+  views: ViewSyncItem[];
+  warnings: string[];
+  checkedAt: string;
+}
+
 export default function SiroCatalogApiView() {
   const { status: wsStatus, lastEvent } = useSiroRealtime('*');
   const [selectedPath, setSelectedPath] = useState('/api/catalog/v1/products');
@@ -21,8 +42,26 @@ export default function SiroCatalogApiView() {
   const [clubCodeInput, setClubCodeInput] = useState('');
   const [responseJson, setResponseJson] = useState<string>('');
   const [testing, setTesting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncReport, setSyncReport] = useState<SyncRefreshReport | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleSyncRefresh = async () => {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const report = await siroApiFetch<SyncRefreshReport>('/api/siro/catalog/sync-refresh', {
+        method: 'POST',
+      });
+      setSyncReport(report);
+    } catch (e: any) {
+      setSyncError(e?.message || 'No se pudo limpiar la caché ni verificar las vistas.');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const handleRunTest = async () => {
     setTesting(true);
@@ -39,7 +78,12 @@ export default function SiroCatalogApiView() {
             })
           : undefined;
 
-      const res = await siroApiFetch(selectedPath, {
+      const targetUrl =
+        selectedMethod === 'GET'
+          ? `${selectedPath}${selectedPath.includes('?') ? '&' : '?'}_t=${Date.now()}`
+          : selectedPath;
+
+      const res = await siroApiFetch(targetUrl, {
         method: selectedMethod,
         headers,
         body,
@@ -70,15 +114,103 @@ export default function SiroCatalogApiView() {
             Integración Catálogo Digital SIRO
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Endpoints públicos versionados para conectar tiendas web externas sin exponer costos internos ni registros contables.
+            Endpoints públicos versionados (sin caché CDN/navegador) para conectar tiendas web externas sin exponer costos internos.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
-          <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
-          <span>Opcional: define <code className="font-mono font-semibold">SIRO_CATALOG_API_KEY</code> en el servidor</span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncRefresh()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
+            <span>{syncing ? 'Limpiando caché...' : 'Limpiar caché y sincronizar vistas'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2">
+            <ShieldCheck size={15} className="text-emerald-600 shrink-0" />
+            <span>Opcional: define <code className="font-mono font-semibold">SIRO_CATALOG_API_KEY</code> en el servidor</span>
+          </div>
         </div>
       </div>
+
+      {syncError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl px-4 py-3 text-xs flex items-center gap-2">
+          <AlertTriangle size={15} className="shrink-0" />
+          <span>{syncError}</span>
+        </div>
+      )}
+
+      {syncReport && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {syncReport.allInSync ? (
+                <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle size={18} className="text-amber-600 shrink-0" />
+              )}
+              <div>
+                <h2 className="text-sm font-bold text-slate-950">
+                  {syncReport.allInSync
+                    ? 'Vistas públicas sincronizadas y caché limpiada'
+                    : 'Se detectaron diferencias en las vistas públicas'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  PostgREST: {syncReport.postgrestReloaded ? 'esquema recargado' : syncReport.mode === 'local' ? 'modo local' : 'no disponible'}
+                  {' · '}Productos reconciliados: {syncReport.reconciledProducts}
+                  {' · '}Verificado: {new Date(syncReport.checkedAt).toLocaleTimeString()}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">Vista pública</th>
+                  <th className="py-2 px-3 font-semibold">Contenido</th>
+                  <th className="py-2 px-3 font-semibold text-right">Base</th>
+                  <th className="py-2 px-3 font-semibold text-right">Vista</th>
+                  <th className="py-2 px-3 font-semibold">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {syncReport.views.map((v) => (
+                  <tr key={v.view}>
+                    <td className="py-2 px-3 font-mono text-slate-900">{v.view}</td>
+                    <td className="py-2 px-3 text-slate-600">{v.label}</td>
+                    <td className="py-2 px-3 text-right font-mono text-slate-700">{v.baseCount}</td>
+                    <td className="py-2 px-3 text-right font-mono text-slate-700">
+                      {v.viewCount === null ? '—' : v.viewCount}
+                    </td>
+                    <td className="py-2 px-3">
+                      {v.inSync ? (
+                        <span className="text-emerald-700 font-semibold">Sincronizada</span>
+                      ) : !v.viewExists ? (
+                        <span className="text-rose-700 font-semibold">Falta crear en Supabase</span>
+                      ) : (
+                        <span className="text-amber-700 font-semibold">Desfasada</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {syncReport.warnings.length > 0 && (
+            <ul className="space-y-1 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 list-disc list-inside">
+              {syncReport.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Endpoint directory */}
