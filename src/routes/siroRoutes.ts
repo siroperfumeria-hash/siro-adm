@@ -950,7 +950,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         emitRealtime('products', 'created', id, req.user?.email, name);
         res.status(201).json(productDoc);
       } catch (e: any) {
-        if (String(e?.code || '') === '23503') {
+        const pgCode = String(e?.code || '');
+        if (pgCode === '23503') {
           const reqBody = req.body || {};
           const diag = await buildProductFkDiagnostics(
             String(reqBody.id || ''),
@@ -958,6 +959,39 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             e
           );
           return res.status(409).json(diag);
+        }
+        console.error('[SIRO][POST /siro/products]', pgCode, e?.message);
+        if (pgCode === '42703') {
+          return res.status(500).json({
+            error:
+              'Faltan columnas unificadas en la tabla public.productos de Supabase. Ejecuta supabase_siro_catalog_public.sql (o supabase_schema.sql) en el SQL Editor de Supabase y reintenta.',
+          });
+        }
+        if (pgCode === '42P01') {
+          return res.status(500).json({
+            error:
+              'Falta una tabla requerida en Supabase. Ejecuta supabase_schema.sql en el SQL Editor de Supabase.',
+          });
+        }
+        if (pgCode === '23505') {
+          return res.status(409).json({
+            error: 'Ya existe un producto registrado con ese código/SKU. Cambia el código o deja el campo vacío para generarlo automáticamente.',
+          });
+        }
+        if (pgCode === '23502') {
+          return res.status(400).json({
+            error: `Falta un campo obligatorio en la base de datos${e?.column ? ` (${e.column})` : ''}.`,
+          });
+        }
+        if (pgCode === '22P02') {
+          return res.status(400).json({
+            error: 'Uno de los campos numéricos, de fecha o de formato JSON tiene un valor inválido.',
+          });
+        }
+        if (pgCode === '57014') {
+          return res.status(504).json({
+            error: 'Tiempo de espera agotado al guardar en Supabase. Intenta nuevamente.',
+          });
         }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error creando producto') });
       }
@@ -1131,11 +1165,29 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           ...(hasCollectionUpdate ? { collectionIds: syncedCollectionIds } : {}),
         });
       } catch (e: any) {
-        if (String(e?.code || '') === '23503') {
+        const pgCode = String(e?.code || '');
+        if (pgCode === '23503') {
           const reqId = String(req.params.id || '').trim();
           const reqCode = String(req.body?.code || req.body?.codigo || '').trim();
           const diag = await buildProductFkDiagnostics(reqId, reqCode, e);
           return res.status(409).json(diag);
+        }
+        console.error('[SIRO][PUT /siro/products/:id]', pgCode, e?.message);
+        if (pgCode === '42703') {
+          return res.status(500).json({
+            error:
+              'Faltan columnas unificadas en la tabla public.productos de Supabase. Ejecuta supabase_siro_catalog_public.sql (o supabase_schema.sql) en el SQL Editor de Supabase y reintenta.',
+          });
+        }
+        if (pgCode === '23505') {
+          return res.status(409).json({
+            error: 'Ya existe otro producto registrado con ese código/SKU.',
+          });
+        }
+        if (pgCode === '22P02') {
+          return res.status(400).json({
+            error: 'Uno de los campos numéricos, de fecha o de formato JSON tiene un valor inválido.',
+          });
         }
         res.status(500).json({ error: safeServerErrorMessage(e, 'Error actualizando producto') });
       }

@@ -144,6 +144,7 @@ export default function SiroProductsView({
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<ModalTab>('general');
   const [modalError, setModalError] = useState<string | null>(null);
+  const [missingFieldErrors, setMissingFieldErrors] = useState<Array<{ key: string; label: string; tab: ModalTab }>>([]);
   const [editing, setEditing] = useState<CatalogProduct | null>(null);
   const [previewImgIdx, setPreviewImgIdx] = useState(0);
   const [uploadingImg, setUploadingImg] = useState(false);
@@ -346,6 +347,8 @@ export default function SiroProductsView({
     setNewImageUrl('');
     setReplaceTarget(null);
     setModalError(null);
+    setMissingFieldErrors([]);
+    setSaveFkDiag(null);
   };
 
   const openCreateModal = useCallback(() => {
@@ -603,13 +606,80 @@ export default function SiroProductsView({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    const missing: Array<{ key: string; label: string; tab: ModalTab }> = [];
+
     if (!form.name.trim()) {
-      setModalTab('general');
-      setModalError('El nombre del perfume es obligatorio.');
+      missing.push({ key: 'name', label: 'Nombre del perfume', tab: 'general' });
+    }
+    const trimmedCode = form.code.trim();
+    if (trimmedCode) {
+      const dup = displayProducts.find(
+        (p) => p.id !== editing?.id && String(p.code || '').trim().toLowerCase() === trimmedCode.toLowerCase()
+      );
+      if (dup) {
+        missing.push({
+          key: 'code',
+          label: `SKU / Código "${trimmedCode}" (ya existe en otro producto: ${dup.name})`,
+          tab: 'general',
+        });
+      }
+    }
+    const numPrice = Number(form.price);
+    if (!Number.isFinite(numPrice) || numPrice < 0) {
+      missing.push({ key: 'price', label: 'Precio de venta válido (número igual o mayor a 0)', tab: 'general' });
+    } else if (form.catalogStatus === 'publicado' && numPrice <= 0) {
+      missing.push({ key: 'price', label: 'Precio de venta mayor a $0.00 (obligatorio para productos publicados en la web)', tab: 'general' });
+    }
+    const numCost = Number(form.cost);
+    if (!Number.isFinite(numCost) || numCost < 0) {
+      missing.push({ key: 'cost', label: 'Precio de compra válido (igual o mayor a 0)', tab: 'general' });
+    }
+    const numStock = Number(form.stock);
+    if (!Number.isFinite(numStock) || numStock < 0) {
+      missing.push({ key: 'stock', label: 'Stock actual válido (igual o mayor a 0)', tab: 'general' });
+    }
+    const numMinStock = Number(form.minStock);
+    if (!Number.isFinite(numMinStock) || numMinStock < 0) {
+      missing.push({ key: 'minStock', label: 'Stock mínimo válido (igual o mayor a 0)', tab: 'general' });
+    }
+    if (!form.bodega.trim()) {
+      missing.push({ key: 'bodega', label: 'Bodega', tab: 'general' });
+    }
+    if (!form.category.trim() && form.categories.length === 0) {
+      missing.push({ key: 'category', label: 'Al menos una categoría', tab: 'catalogo' });
+    }
+    for (const attr of attributes) {
+      if (!attr.required) continue;
+      const val = form.customAttributes[attr.key];
+      const isEmpty =
+        val === undefined ||
+        val === null ||
+        (typeof val === 'string' && !val.trim()) ||
+        (Array.isArray(val) && val.length === 0);
+      if (isEmpty) {
+        missing.push({
+          key: `attr:${attr.key}`,
+          label: `Atributo obligatorio: ${attr.name}`,
+          tab: 'catalogo',
+        });
+      }
+    }
+
+    if (missing.length > 0) {
+      setMissingFieldErrors(missing);
+      setSaveFkDiag(null);
+      setModalTab(missing[0].tab);
+      setModalError(
+        editing
+          ? 'No se puede actualizar el producto porque faltan o tienen errores los siguientes campos obligatorios:'
+          : 'No se puede crear el producto porque faltan o tienen errores los siguientes campos obligatorios:'
+      );
       return;
     }
+
     setSaving(true);
     setModalError(null);
+    setMissingFieldErrors([]);
     setSaveFkDiag(null);
     setBanner(null);
     try {
@@ -832,11 +902,19 @@ export default function SiroProductsView({
 
   const renderDynamicAttrInput = (attr: SiroAttribute) => {
     const val = form.customAttributes[attr.key];
-    const setVal = (next: any) =>
+    const setVal = (next: any) => {
       setForm((prev) => ({
         ...prev,
         customAttributes: { ...prev.customAttributes, [attr.key]: next },
       }));
+      setMissingFieldErrors((prev) => {
+        const key = `attr:${attr.key}`;
+        if (!prev.some((m) => m.key === key)) return prev;
+        const filtered = prev.filter((m) => m.key !== key);
+        if (filtered.length === 0) setModalError(null);
+        return filtered;
+      });
+    };
 
     if (attr.fieldType === 'descripcion') {
       return (
@@ -1319,9 +1397,27 @@ export default function SiroProductsView({
           ])
         );
 
+        const tabLabelMap: Record<ModalTab, string> = {
+          general: 'Info General y ERP',
+          olfativa: 'Info Olfativa',
+          imagenes: 'Imágenes',
+          catalogo: 'Catálogo y Atributos',
+          vista_previa: 'Vista Previa',
+        };
+        const hasMissing = (key: string) => missingFieldErrors.some((m) => m.key === key);
+        const tabHasMissing = (tabId: ModalTab) => missingFieldErrors.some((m) => m.tab === tabId);
+        const clearMissing = (key: string) =>
+          setMissingFieldErrors((prev) => {
+            if (!prev.some((m) => m.key === key)) return prev;
+            const next = prev.filter((m) => m.key !== key);
+            if (next.length === 0) setModalError(null);
+            return next;
+          });
+
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
             <form
+              noValidate
               onSubmit={handleSaveProduct}
               className="bg-white border border-slate-200 rounded-2xl w-full max-w-4xl my-auto max-h-[92dvh] flex flex-col overflow-hidden"
             >
@@ -1341,7 +1437,8 @@ export default function SiroProductsView({
                     {editing ? `Editar Perfume · ${editing.code}` : 'Registrar Nuevo Perfume'}
                   </h3>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Todos los campos del Gestor de Fichas y del ERP unificados en un solo registro.
+                    Todos los campos del Gestor de Fichas y del ERP unificados en un solo registro. Los campos marcados con{' '}
+                    <span className="text-rose-600 font-bold">*</span> son obligatorios.
                   </p>
                 </div>
                 <button
@@ -1358,6 +1455,7 @@ export default function SiroProductsView({
               <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-1.5 overflow-x-auto shrink-0">
                 {tabs.map((tab) => {
                   const active = modalTab === tab.id;
+                  const errInTab = tabHasMissing(tab.id);
                   return (
                     <button
                       key={tab.id}
@@ -1366,11 +1464,19 @@ export default function SiroProductsView({
                       className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                         active
                           ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-lg'
+                          : errInTab
+                          ? 'border-rose-400 text-rose-700 hover:text-rose-900'
                           : 'border-transparent text-slate-600 hover:text-slate-950'
                       }`}
                     >
                       {tab.icon}
                       <span>{tab.label}</span>
+                      {errInTab && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                          title="Hay campos obligatorios pendientes en esta pestaña"
+                        />
+                      )}
                       {tab.count !== undefined && (
                         <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-200/80 text-slate-700">
                           {tab.count}
@@ -1386,11 +1492,30 @@ export default function SiroProductsView({
                 {modalError && (
                   <div className="px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 space-y-2">
                     <div className="flex items-start justify-between gap-2 font-medium">
-                      <span>{modalError}</span>
+                      <div className="space-y-1.5">
+                        <div>{modalError}</div>
+                        {missingFieldErrors.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-normal text-rose-900">
+                            {missingFieldErrors.map((m) => (
+                              <li key={`${m.tab}-${m.key}`}>
+                                <span className="font-semibold">{m.label}</span>{' '}
+                                <button
+                                  type="button"
+                                  onClick={() => setModalTab(m.tab)}
+                                  className="underline text-rose-700 hover:text-rose-950 cursor-pointer"
+                                >
+                                  (ir a {tabLabelMap[m.tab]})
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
                           setModalError(null);
+                          setMissingFieldErrors([]);
                           setSaveFkDiag(null);
                         }}
                         className="cursor-pointer shrink-0"
@@ -1455,14 +1580,21 @@ export default function SiroProductsView({
                 {modalTab === 'general' && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div className="sm:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">Nombre del perfume *</label>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Nombre del perfume <span className="text-rose-600 font-bold">*</span>
+                      </label>
                       <input
                         type="text"
-                        required
+                        aria-required="true"
                         value={form.name}
-                        onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                        onChange={(e) => {
+                          setForm((f) => ({ ...f, name: e.target.value }));
+                          clearMissing('name');
+                        }}
                         placeholder="Ej. Lattafa Khamrah Qahwa EDP 100ml"
-                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                        className={`w-full h-9 px-3 border rounded-xl ${
+                          hasMissing('name') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1470,9 +1602,14 @@ export default function SiroProductsView({
                       <input
                         type="text"
                         value={form.code}
-                        onChange={(e) => setForm((f) => ({ ...f, code: e.target.value }))}
+                        onChange={(e) => {
+                          setForm((f) => ({ ...f, code: e.target.value }));
+                          clearMissing('code');
+                        }}
                         placeholder="Automático si se omite"
-                        className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                        className={`w-full h-9 px-3 font-mono border rounded-xl ${
+                          hasMissing('code') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                        }`}
                       />
                     </div>
 
@@ -1550,17 +1687,6 @@ export default function SiroProductsView({
                         className="w-full h-9 px-3 border border-slate-200 rounded-xl"
                       />
                     </div>
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">Bodega</label>
-                      <input
-                        type="text"
-                        value={form.bodega}
-                        onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
-                        placeholder="Bodega Principal"
-                        className="w-full h-9 px-3 border border-slate-200 rounded-xl"
-                      />
-                    </div>
-
                     <div className="sm:col-span-3 border-t border-slate-100 pt-3 grid grid-cols-2 sm:grid-cols-5 gap-3">
                       <div>
                         <label className="block font-medium text-slate-700 mb-1">Precio de compra ($)</label>
@@ -1570,29 +1696,50 @@ export default function SiroProductsView({
                           min={0}
                           disabled={!canCostos}
                           value={form.cost}
-                          onChange={(e) => setForm((f) => ({ ...f, cost: Number(e.target.value || 0) }))}
-                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl disabled:bg-slate-50 disabled:text-slate-400"
+                          onChange={(e) => {
+                            setForm((f) => ({ ...f, cost: Number(e.target.value || 0) }));
+                            clearMissing('cost');
+                          }}
+                          className={`w-full h-9 px-3 font-mono border rounded-xl disabled:bg-slate-50 disabled:text-slate-400 ${
+                            hasMissing('cost') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="block font-medium text-slate-700 mb-1">Precio de venta ($)</label>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Precio de venta ($) <span className="text-rose-600 font-bold">*</span>
+                        </label>
                         <input
                           type="number"
                           step="0.01"
                           min={0}
+                          aria-required="true"
                           value={form.price}
-                          onChange={(e) => setForm((f) => ({ ...f, price: Number(e.target.value || 0) }))}
-                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                          onChange={(e) => {
+                            setForm((f) => ({ ...f, price: Number(e.target.value || 0) }));
+                            clearMissing('price');
+                          }}
+                          className={`w-full h-9 px-3 font-mono border rounded-xl ${
+                            hasMissing('price') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="block font-medium text-slate-700 mb-1">Stock actual</label>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Stock actual <span className="text-rose-600 font-bold">*</span>
+                        </label>
                         <input
                           type="number"
                           min={0}
+                          aria-required="true"
                           value={form.stock}
-                          onChange={(e) => setForm((f) => ({ ...f, stock: Number(e.target.value || 0) }))}
-                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                          onChange={(e) => {
+                            setForm((f) => ({ ...f, stock: Number(e.target.value || 0) }));
+                            clearMissing('stock');
+                          }}
+                          className={`w-full h-9 px-3 font-mono border rounded-xl ${
+                            hasMissing('stock') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                          }`}
                         />
                       </div>
                       <div>
@@ -1601,17 +1748,30 @@ export default function SiroProductsView({
                           type="number"
                           min={0}
                           value={form.minStock}
-                          onChange={(e) => setForm((f) => ({ ...f, minStock: Number(e.target.value || 0) }))}
-                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                          onChange={(e) => {
+                            setForm((f) => ({ ...f, minStock: Number(e.target.value || 0) }));
+                            clearMissing('minStock');
+                          }}
+                          className={`w-full h-9 px-3 font-mono border rounded-xl ${
+                            hasMissing('minStock') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                          }`}
                         />
                       </div>
                       <div className="col-span-2 sm:col-span-1">
-                        <label className="block font-medium text-slate-700 mb-1">Bodega</label>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          Bodega <span className="text-rose-600 font-bold">*</span>
+                        </label>
                         {bodegas.length > 0 ? (
                           <select
+                            aria-required="true"
                             value={form.bodega}
-                            onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
-                            className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                            onChange={(e) => {
+                              setForm((f) => ({ ...f, bodega: e.target.value }));
+                              clearMissing('bodega');
+                            }}
+                            className={`w-full h-9 px-3 border rounded-xl bg-white ${
+                              hasMissing('bodega') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                            }`}
                           >
                             {!bodegas.some((b) => b.name === form.bodega) && form.bodega && (
                               <option value={form.bodega}>{form.bodega}</option>
@@ -1623,10 +1783,16 @@ export default function SiroProductsView({
                         ) : (
                           <input
                             type="text"
+                            aria-required="true"
                             value={form.bodega}
-                            onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
+                            onChange={(e) => {
+                              setForm((f) => ({ ...f, bodega: e.target.value }));
+                              clearMissing('bodega');
+                            }}
                             placeholder="Bodega Principal"
-                            className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                            className={`w-full h-9 px-3 border rounded-xl ${
+                              hasMissing('bodega') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                            }`}
                           />
                         )}
                       </div>
@@ -2127,8 +2293,11 @@ export default function SiroProductsView({
                     <div className="space-y-2.5">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block font-medium text-slate-700 mb-1">Categoría principal</label>
+                          <label className="block font-medium text-slate-700 mb-1">
+                            Categoría principal <span className="text-rose-600 font-bold">*</span>
+                          </label>
                           <select
+                            aria-required="true"
                             value={form.category}
                             onChange={(e) => {
                               const next = e.target.value;
@@ -2137,8 +2306,11 @@ export default function SiroProductsView({
                                 category: next,
                                 categories: appendUniqueTag(f.categories, next),
                               }));
+                              clearMissing('category');
                             }}
-                            className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                            className={`w-full h-9 px-3 border rounded-xl bg-white ${
+                              hasMissing('category') ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                            }`}
                           >
                             {Array.from(new Set([...categoryOptions, ...form.categories])).map((c) => (
                               <option key={c} value={c}>{c}</option>
@@ -2360,9 +2532,11 @@ export default function SiroProductsView({
                             <div key={attr.id}>
                               <label className="block font-medium text-slate-700 mb-1">
                                 {attr.name}
-                                {attr.required ? ' *' : ''}
+                                {attr.required && <span className="text-rose-600 font-bold"> *</span>}
                               </label>
-                              {renderDynamicAttrInput(attr)}
+                              <div className={hasMissing(`attr:${attr.key}`) ? 'ring-1 ring-rose-300 rounded-xl' : ''}>
+                                {renderDynamicAttrInput(attr)}
+                              </div>
                             </div>
                           ))}
                         </div>

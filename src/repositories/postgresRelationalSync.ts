@@ -62,6 +62,80 @@ function toJsonSafe(val: any): string | null {
   }
 }
 
+const REQUIRED_PRODUCTOS_UNIFIED_COLUMNS = [
+  'stock_maximo',
+  'descripcion',
+  'genero',
+  'concentracion',
+  'tamano',
+  'tamano_ml',
+  'familia_olfativa',
+  'notas_salida',
+  'notas_corazon',
+  'notas_fondo',
+  'acordes_principales',
+  'temporadas_recomendadas',
+  'ocasiones_uso',
+  'categorias_json',
+  'coleccion',
+  'colecciones_json',
+  'coleccion_ids_json',
+  'etiquetas_json',
+  'imagen_principal',
+  'galeria_imagenes_json',
+  'estado_catalogo',
+  'estado_producto',
+  'atributos_personalizados_json',
+  'archivado_en',
+] as const;
+
+let productosUnifiedColsEnsured = false;
+
+async function ensureProductosUnifiedColumns(ex: PgExecutorLike): Promise<void> {
+  if (productosUnifiedColsEnsured) return;
+  try {
+    const colRes = await ex.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'productos'`
+    );
+    const existing = new Set((colRes.rows || []).map((r) => String(r.column_name || '').toLowerCase()));
+    const missing = REQUIRED_PRODUCTOS_UNIFIED_COLUMNS.filter((c) => !existing.has(c));
+    if (missing.length === 0) {
+      productosUnifiedColsEnsured = true;
+      return;
+    }
+    await ex.query(`
+      ALTER TABLE public.productos
+        ADD COLUMN IF NOT EXISTS stock_maximo NUMERIC(12, 2) DEFAULT 500.00,
+        ADD COLUMN IF NOT EXISTS descripcion TEXT,
+        ADD COLUMN IF NOT EXISTS genero TEXT,
+        ADD COLUMN IF NOT EXISTS concentracion TEXT,
+        ADD COLUMN IF NOT EXISTS tamano TEXT,
+        ADD COLUMN IF NOT EXISTS tamano_ml NUMERIC(10, 2),
+        ADD COLUMN IF NOT EXISTS familia_olfativa TEXT,
+        ADD COLUMN IF NOT EXISTS notas_salida TEXT,
+        ADD COLUMN IF NOT EXISTS notas_corazon TEXT,
+        ADD COLUMN IF NOT EXISTS notas_fondo TEXT,
+        ADD COLUMN IF NOT EXISTS acordes_principales JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS temporadas_recomendadas JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS ocasiones_uso JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS categorias_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS coleccion TEXT,
+        ADD COLUMN IF NOT EXISTS colecciones_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS coleccion_ids_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS etiquetas_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS imagen_principal TEXT,
+        ADD COLUMN IF NOT EXISTS galeria_imagenes_json JSONB DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS estado_catalogo TEXT DEFAULT 'publicado',
+        ADD COLUMN IF NOT EXISTS estado_producto TEXT DEFAULT 'activo',
+        ADD COLUMN IF NOT EXISTS atributos_personalizados_json JSONB DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS archivado_en TIMESTAMP;
+    `);
+    productosUnifiedColsEnsured = true;
+  } catch {
+    // Si el rol no tiene DDL o estamos en una transacción restringida, dejamos que el error real sea reportado claramente.
+  }
+}
+
 async function resolveClienteId(ex: PgExecutorLike, clientObj: any, fallbackId?: any): Promise<number | null> {
   const sid = toNullableStr(clientObj?.id ?? fallbackId);
   const ruc = toNullableStr(clientObj?.ruc ?? clientObj?.rucDni);
@@ -416,6 +490,7 @@ export async function syncDocumentToRelationalTable(
 
     case 'productos':
     case 'items': {
+      await ensureProductosUnifiedColumns(ex);
       const codigo = toStr(doc.code ?? doc.codigo, sid);
       const stockVal = toNum(doc.stock ?? doc.stockActual, 0);
       const minStockVal = toNum(doc.minStock ?? doc.stockMinimo, 5);

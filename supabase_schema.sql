@@ -1,7 +1,7 @@
 -- =============================================================================
 -- SIGMA ERP (NICARAGUA · RÉGIMEN CUOTA FIJA) — ESQUEMA SQL LIMPIO PARA SUPABASE
 -- =============================================================================
--- Versión de migración: 20261220191500_siro_web_orders
+-- Versión de migración: 20261222191000_productos_unified_columns
 -- Arquitectura: 100% Relacional PostgreSQL / Supabase (52 tablas activas reales)
 -- Sincronizado 1:1 con src/db/schema.ts, src/db/initDb.ts y postgresRelationalSync.ts
 --

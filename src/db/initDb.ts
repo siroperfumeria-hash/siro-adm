@@ -13,7 +13,7 @@ import {
   migrateLegacyAppDocumentsToSingleSourceOfTruth,
 } from '../repositories/postgresRelationalStore';
 
-export const CURRENT_MIGRATION_VERSION = '20261220191500_siro_web_orders';
+export const CURRENT_MIGRATION_VERSION = '20261222191000_productos_unified_columns';
 
 let initializedPromise: Promise<boolean> | null = null;
 
