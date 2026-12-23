@@ -286,8 +286,6 @@ export default function SiroProductsView({
           names.push(clean);
         }
       };
-      if (p.collection) add(p.collection);
-      if (Array.isArray(p.collections)) p.collections.forEach((c) => add(c));
       if (Array.isArray(p.collectionIds)) {
         p.collectionIds.forEach((id) => {
           const found = collectionById.get(id);
@@ -415,24 +413,13 @@ export default function SiroProductsView({
     setPreviewImgIdx(0);
     resetInlineInputs();
 
-    const colIdSet = new Set<string>(Array.isArray(p.collectionIds) ? p.collectionIds.filter(Boolean) : []);
+    const validColIds = new Set(collections.map((c) => c.id));
+    const colIdSet = new Set<string>(
+      Array.isArray(p.collectionIds)
+        ? p.collectionIds.filter((id) => id && validColIds.has(id))
+        : []
+    );
     const customCols: string[] = [];
-    const candidateNames: string[] = [];
-    if (p.collection) candidateNames.push(p.collection);
-    if (Array.isArray(p.collections)) candidateNames.push(...p.collections);
-
-    for (const raw of candidateNames) {
-      const clean = String(raw || '').trim();
-      if (!clean) continue;
-      const byNameOrId = collections.find(
-        (c) => c.id === clean || c.name.trim().toLowerCase() === clean.toLowerCase()
-      );
-      if (byNameOrId) {
-        colIdSet.add(byNameOrId.id);
-      } else if (!customCols.some((x) => x.toLowerCase() === clean.toLowerCase())) {
-        customCols.push(clean);
-      }
-    }
 
     const primaryCat = String(p.category || '').trim() || (Array.isArray(p.categories) ? p.categories[0] : '') || 'Perfumería';
     const mergedCats = Array.from(
@@ -457,7 +444,7 @@ export default function SiroProductsView({
       minStock: Number(p.minStock || 5),
       category: primaryCat,
       categories: mergedCats,
-      collection: p.collection || '',
+      collection: '',
       collectionIds: Array.from(colIdSet),
       customCollections: customCols,
       gender: p.gender || 'Unisex',
@@ -690,20 +677,6 @@ export default function SiroProductsView({
     setSaveFkDiag(null);
     setBanner(null);
     try {
-      const resolvedColNames: string[] = [];
-      for (const id of form.collectionIds) {
-        const col = collectionById.get(id);
-        if (col && !resolvedColNames.some((x) => x.toLowerCase() === col.name.toLowerCase())) {
-          resolvedColNames.push(col.name);
-        }
-      }
-      for (const raw of form.customCollections) {
-        const clean = raw.trim();
-        if (clean && !resolvedColNames.some((x) => x.toLowerCase() === clean.toLowerCase())) {
-          resolvedColNames.push(clean);
-        }
-      }
-
       const primaryCat = form.category.trim() || form.categories[0] || 'Perfumería';
       const mergedCategories = Array.from(
         new Set([primaryCat, ...form.categories].map((c) => c.trim()).filter(Boolean))
@@ -738,9 +711,6 @@ export default function SiroProductsView({
         usageOccasion: form.usageOccasion,
         category: primaryCat,
         categories: mergedCategories,
-        collection: resolvedColNames[0] || '',
-        collections: resolvedColNames,
-        collectionIds: form.collectionIds,
         tags: form.tags,
         mainImage: cleanMain,
         galleryImages: cleanGallery,
@@ -1395,7 +1365,8 @@ export default function SiroProductsView({
       {modalOpen && (() => {
         const secondaryGallery = form.galleryImages.filter((u) => u && u !== form.mainImage);
         const totalImages = (form.mainImage ? 1 : 0) + secondaryGallery.length;
-        const totalOrgCount = form.categories.length + form.collectionIds.length + form.customCollections.length + form.tags.length;
+        const validSelectedColCount = form.collectionIds.filter((id) => collectionById.has(id)).length;
+        const totalOrgCount = form.categories.length + validSelectedColCount + form.tags.length;
         const tabs: Array<{ id: ModalTab; label: string; icon: React.ReactNode; count?: number }> = [
           { id: 'general', label: 'Info General y ERP', icon: <FileText size={13} /> },
           { id: 'olfativa', label: 'Info Olfativa', icon: <Droplets size={13} /> },
@@ -1409,12 +1380,11 @@ export default function SiroProductsView({
         );
         const activePreviewImg = previewImages[Math.min(previewImgIdx, Math.max(0, previewImages.length - 1))] || '';
         const previewCollectionNames = Array.from(
-          new Set([
-            ...form.collectionIds
+          new Set(
+            form.collectionIds
               .map((id) => collectionById.get(id)?.name || '')
-              .filter(Boolean),
-            ...form.customCollections.filter(Boolean),
-          ])
+              .filter(Boolean)
+          )
         );
 
         const tabLabelMap: Record<ModalTab, string> = {
@@ -2411,76 +2381,33 @@ export default function SiroProductsView({
                       </div>
                     </div>
 
-                    {/* Colecciones Multi-selección */}
-                    <div className="border-t border-slate-100 pt-3 space-y-2.5">
+                    {/* Colecciones (solo lectura — asignación manual en módulo Colecciones) */}
+                    <div className="border-t border-slate-100 pt-3 space-y-2">
                       <div>
                         <label className="block font-medium text-slate-700">Colecciones del catálogo</label>
                         <p className="text-[11px] text-slate-500">
-                          Al guardar se sincroniza automáticamente la membresía en el módulo de Colecciones.
+                          Los productos no se agregan automáticamente a ninguna colección. Para incluir o quitar un perfume, hazlo manualmente desde el módulo de <strong>Colecciones</strong>.
                         </p>
                       </div>
-                      {collections.length === 0 ? (
-                        <div className="p-3 rounded-xl border border-dashed border-slate-200 text-slate-500">
-                          No hay colecciones creadas todavía.
+                      {form.collectionIds.length === 0 ? (
+                        <div className="p-3 rounded-xl border border-dashed border-slate-200 text-[11px] text-slate-500">
+                          Sin colecciones asignadas. Este producto se mostrará en el catálogo general si está publicado.
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                          {collections.map((col) => {
-                            const selected = form.collectionIds.includes(col.id);
+                        <div className="flex flex-wrap gap-1.5">
+                          {form.collectionIds.map((id) => {
+                            const col = collectionById.get(id);
+                            if (!col) return null;
                             return (
-                              <button
-                                key={col.id}
-                                type="button"
-                                onClick={() =>
-                                  setForm((f) => ({
-                                    ...f,
-                                    collectionIds: selected
-                                      ? f.collectionIds.filter((id) => id !== col.id)
-                                      : [...f.collectionIds, col.id],
-                                  }))
-                                }
-                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left cursor-pointer ${
-                                  selected
-                                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
-                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                }`}
+                              <span
+                                key={id}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-900"
                               >
-                                <span className="font-medium truncate">{col.name}</span>
-                                <span
-                                  className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
-                                    selected ? 'bg-emerald-600 text-white' : 'border border-slate-300'
-                                  }`}
-                                >
-                                  {selected && <Check size={11} />}
-                                </span>
-                              </button>
+                                <Check size={11} />
+                                <span>{col.name}</span>
+                              </span>
                             );
                           })}
-                        </div>
-                      )}
-                      {form.customCollections.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <span className="text-[11px] text-slate-500">Otras etiquetas de colección:</span>
-                          {form.customCollections.map((name) => (
-                            <span
-                              key={name}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] text-slate-700"
-                            >
-                              {name}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setForm((f) => ({
-                                    ...f,
-                                    customCollections: f.customCollections.filter((x) => x !== name),
-                                  }))
-                                }
-                                className="text-slate-500 hover:text-rose-600 cursor-pointer"
-                              >
-                                <X size={11} />
-                              </button>
-                            </span>
-                          ))}
                         </div>
                       )}
                     </div>

@@ -198,34 +198,12 @@ function collectionMatchesProduct(p: Product, col: SiroCollection): boolean {
   const colSlugLower = String(col.slug || '').trim().toLowerCase();
 
   if (Array.isArray(col.productIds)) {
-    const inList = col.productIds.some((raw) => {
+    return col.productIds.some((raw) => {
       const token = String(raw || '').trim().toLowerCase();
       return Boolean(token && (token === pidLower || (codeLower && token === codeLower)));
     });
-    if (inList) return true;
   }
-
-  if (Array.isArray(p.collectionIds)) {
-    const inIds = p.collectionIds.some((raw) => {
-      const token = String(raw || '').trim().toLowerCase();
-      return Boolean(token && token === colIdLower);
-    });
-    if (inIds) return true;
-  }
-
-  const declaredNames = [
-    ...(Array.isArray(p.collections) ? p.collections : []),
-    ...(p.collection ? [p.collection] : []),
-  ];
-  return declaredNames.some((raw) => {
-    const token = String(raw || '').trim().toLowerCase();
-    return Boolean(
-      token &&
-        ((colIdLower && token === colIdLower) ||
-          (colNameLower && token === colNameLower) ||
-          (colSlugLower && token === colSlugLower))
-    );
-  });
+  return false;
 }
 
 function resolveProductCollections(
@@ -234,32 +212,11 @@ function resolveProductCollections(
 ): { collectionIds: string[]; collectionNames: string[] } {
   const idSet = new Set<string>();
   const nameSet = new Set<string>();
-  const colById = new Map(collectionsList.map((c) => [c.id.toLowerCase(), c]));
-  const colByName = new Map(collectionsList.map((c) => [c.name.trim().toLowerCase(), c]));
-  const colBySlug = new Map(collectionsList.map((c) => [String(c.slug || '').trim().toLowerCase(), c]));
 
   for (const col of collectionsList) {
     if (collectionMatchesProduct(p, col)) {
       idSet.add(col.id);
       nameSet.add(col.name);
-    }
-  }
-
-  const declared = [
-    ...(Array.isArray(p.collectionIds) ? p.collectionIds : []),
-    ...(Array.isArray(p.collections) ? p.collections : []),
-    ...(p.collection ? [p.collection] : []),
-  ];
-  for (const entry of declared) {
-    const trimmed = String(entry || '').trim();
-    if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
-    const matched = colById.get(lower) || colByName.get(lower) || colBySlug.get(lower);
-    if (matched) {
-      idSet.add(matched.id);
-      nameSet.add(matched.name);
-    } else if (!Array.isArray(p.collectionIds) || !p.collectionIds.includes(trimmed)) {
-      nameSet.add(trimmed);
     }
   }
 
@@ -287,7 +244,7 @@ function formatCatalogPublicProduct(p: Product, collectionsList: SiroCollection[
     available: Number(p.stock || 0) > 0,
     category: p.category,
     categories,
-    collection: resolved.collectionNames[0] || p.collection || null,
+    collection: resolved.collectionNames[0] || null,
     collections: resolved.collectionNames,
     collectionIds: resolved.collectionIds,
     gender: p.gender || null,
@@ -496,7 +453,6 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           );
           items = items.filter(
             (p) =>
-              String(p.collection || '').toLowerCase() === collection ||
               (p.collections || []).some((c) => c.toLowerCase() === collection) ||
               (p.collectionIds || []).some(
                 (cid) =>
@@ -890,8 +846,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             const minStock = Math.max(0, Number(allowed.minStock ?? 5));
             const nowIso = new Date().toISOString();
 
-            const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-            const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso, code);
+            // Los productos nuevos NO se agregan automáticamente a ninguna colección.
+            // La asignación a colecciones es manual desde el módulo de Colecciones (siro_collections).
 
             const nextCategories = sanitizeStringList(
               [
@@ -923,9 +879,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               category: primaryCategory,
               categories: nextCategories,
               subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
-              collection: colSync.collectionNames[0] || '',
-              collections: colSync.collectionNames,
-              collectionIds: colSync.collectionIds,
+              collection: '',
+              collections: [],
+              collectionIds: [],
               gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
               concentration: allowed.concentration ? sanitizePlainText(String(allowed.concentration), 80) : undefined,
               olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
@@ -970,9 +926,6 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             };
 
             await deps.setDocResilient('productos', id, productDoc, false);
-            if (colSync.changed) {
-              emitRealtime('collections', 'updated', id, req.user?.email, name);
-            }
 
             if (stock > 0) {
               const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
@@ -1117,33 +1070,8 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
             : existing.productStatus || 'activo');
 
         const nowIso = new Date().toISOString();
-        const hasCollectionUpdate =
-          cleanBody.collectionIds !== undefined ||
-          allowed.collections !== undefined ||
-          allowed.collection !== undefined;
-        let syncedCollectionIds: string[] = [];
-        let syncedCollectionNames: string[] = [];
-        let colsChanged = false;
-        if (hasCollectionUpdate) {
-          const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-          const colSync = await syncProductCollections(
-            id,
-            cleanBody,
-            allowed,
-            allCollections,
-            nowIso,
-            String(allowed.code ?? existing.code ?? '')
-          );
-          syncedCollectionIds = colSync.collectionIds;
-          syncedCollectionNames = colSync.collectionNames;
-          colsChanged = colSync.changed;
-        } else {
-          syncedCollectionNames = Array.isArray(existing.collections)
-            ? existing.collections
-            : existing.collection
-            ? [existing.collection]
-            : [];
-        }
+        // La membresía de colecciones se administra manualmente desde el módulo de Colecciones.
+        // Editar un producto desde Inventario no modifica ni agrega colecciones automáticamente.
 
         const nextSizeMl =
           allowed.sizeMl !== undefined || allowed.size !== undefined
@@ -1212,9 +1140,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               : existing.tags || [],
           category: primaryCategory,
           categories: nextCategories,
-          collection: hasCollectionUpdate ? syncedCollectionNames[0] || '' : existing.collection || syncedCollectionNames[0] || '',
-          collections: hasCollectionUpdate ? syncedCollectionNames : existing.collections,
-          collectionIds: hasCollectionUpdate ? syncedCollectionIds : existing.collectionIds,
+          collection: existing.collection || '',
+          collections: Array.isArray(existing.collections) ? existing.collections : [],
+          collectionIds: Array.isArray(existing.collectionIds) ? existing.collectionIds : [],
           productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(nextStatus))
             ? normalizeProductStatusLower(nextStatus)
             : nextStatus,
@@ -1248,13 +1176,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           detalle: { name: updated.name, price: updated.price, stock: updated.stock },
         });
         emitRealtime('products', 'updated', id, req.user?.email, updated.name);
-        if (colsChanged) {
-          emitRealtime('collections', 'updated', id, req.user?.email, updated.name);
-        }
-        res.json({
-          ...updated,
-          ...(hasCollectionUpdate ? { collectionIds: syncedCollectionIds } : {}),
-        });
+        res.json(updated);
       } catch (e: any) {
         const pgCode = String(e?.code || '');
         if (pgCode === '23503') {
@@ -1308,6 +1230,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           code: newCode,
           name: `${source.name} (Copia)`,
           stock: 0,
+          collection: '',
+          collections: [],
+          collectionIds: [],
           productStatus: 'borrador',
           catalogStatus: 'borrador',
           archivedAt: undefined,
@@ -2256,12 +2181,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
               if (matched) pushUnique(matched.id);
               else pushUnique(rawPid);
             }
-            // 2. Incorporar productos vinculados desde productos.extra_json
-            for (const p of allProducts) {
-              if (collectionMatchesProduct(p, c)) {
-                pushUnique(p.id);
-              }
-            }
+            // Solo se incluyen productos agregados manualmente en siro_collections.productIds
             return {
               ...c,
               isActive: c.isActive !== false,
@@ -3804,12 +3724,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           pushUnique(prodById.get(token) || prodByCode.get(token));
         }
 
-        // 2. Incluir automáticamente productos publicados enlazados desde extra_json
-        for (const p of publishedProducts) {
-          if (collectionMatchesProduct(p, c)) {
-            pushUnique(p);
-          }
-        }
+        // Solo se incluyen productos agregados manualmente en siro_collections.productIds
 
         return {
           id: c.id,
