@@ -797,159 +797,233 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     }
   );
 
+  // Anti-duplicación y lock idempotente para creación de productos (evita crear varios SIRO-XXXX si se pulsa Guardar varias veces)
+  const recentCreateProducts = new Map<string, { product: Product; expiresAt: number }>();
+  const inFlightCreateProducts = new Map<string, Promise<Product>>();
+  let createProductQueue: Promise<unknown> = Promise.resolve();
+
+  function runCreateProductSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = createProductQueue.then(fn, fn);
+    createProductQueue = next.catch(() => {});
+    return next;
+  }
+
+  function computeNextSiroCode(existingList: Product[]): string {
+    let maxNum = 0;
+    const used = new Set<string>();
+    for (const p of existingList) {
+      const c = String(p.code || '').trim();
+      if (!c) continue;
+      used.add(c.toLowerCase());
+      const m = /^SIRO-(\d+)$/i.exec(c);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    let nextNum = Math.max(maxNum + 1, existingList.length + 1);
+    while (used.has(`siro-${String(nextNum).padStart(4, '0')}`)) {
+      nextNum += 1;
+    }
+    return `SIRO-${String(nextNum).padStart(4, '0')}`;
+  }
+
+  function pruneRecentCreateProducts() {
+    const now = Date.now();
+    for (const [k, v] of recentCreateProducts.entries()) {
+      if (v.expiresAt <= now) recentCreateProducts.delete(k);
+    }
+    if (recentCreateProducts.size > 500) {
+      const firstKey = recentCreateProducts.keys().next().value;
+      if (firstKey) recentCreateProducts.delete(firstKey);
+    }
+  }
+
   router.post(
     '/siro/products',
     requireAuth,
     requireRoleOrFunction(['ADMINISTRADOR'], ['inventario.crear', 'productos.crear']),
     async (req: AuthRequest, res) => {
       try {
-        const cleanBody = sanitizeInputValueDeep(req.body || {});
+        pruneRecentCreateProducts();
+        const rawReqBody = req.body || {};
+        const rawClientReqId = sanitizePlainText(String(rawReqBody.clientRequestId || ''), 120);
+        const idempotencyKey = rawClientReqId ? `${String(req.user?.uid || req.user?.email || 'anon')}:${rawClientReqId}` : '';
+
+        if (idempotencyKey) {
+          const cached = recentCreateProducts.get(idempotencyKey);
+          if (cached && cached.expiresAt > Date.now()) {
+            return res.status(200).json(cached.product);
+          }
+          const inFlight = inFlightCreateProducts.get(idempotencyKey);
+          if (inFlight) {
+            const existingResult = await inFlight;
+            return res.status(200).json(existingResult);
+          }
+        }
+
+        const cleanBody = sanitizeInputValueDeep(rawReqBody);
         const allowed = pickAllowedFields<Record<string, any>>(cleanBody, PRODUCT_ALLOWED_KEYS);
         const name = sanitizePlainText(allowed.name || cleanBody.nombre || '', 200);
         if (!name) return res.status(400).json({ error: 'El nombre del producto es obligatorio.' });
 
-        const existing = (await deps.getCollectionData('productos')) as Product[];
-        const id = String(allowed.id || `prod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
-        const code = sanitizePlainText(
-          allowed.code || `SIRO-${String(existing.length + 1).padStart(4, '0')}`,
-          64
-        );
-        const dupCode = existing.find((p) => p.id !== id && p.code?.toLowerCase() === code.toLowerCase());
-        if (dupCode) {
-          return res.status(409).json({ error: `Ya existe un producto con el código ${code}.` });
-        }
-
-        const price = Math.max(0, Number(allowed.price ?? 0));
-        const cost = Math.max(0, Number(allowed.cost ?? 0));
-        const stock = Math.max(0, Number(allowed.stock ?? 0));
-        const minStock = Math.max(0, Number(allowed.minStock ?? 5));
-        const nowIso = new Date().toISOString();
-
-        const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
-        const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso, code);
-
-        const nextCategories = sanitizeStringList(
-          [
-            allowed.category || 'Perfumería',
-            ...(Array.isArray(allowed.categories) ? allowed.categories : []),
-          ],
-          12,
-          80
-        );
-        const primaryCategory = sanitizePlainText(allowed.category || nextCategories[0] || 'Perfumería', 120);
-        const sizeMlVal = parseSizeMl(allowed.size, allowed.sizeMl);
-        const sizeLabel =
-          (allowed.size ? sanitizePlainText(String(allowed.size), 60) : '') ||
-          (sizeMlVal ? `${sizeMlVal} ml` : undefined);
-        const gallery = Array.from(
-          new Set(
-            (Array.isArray(allowed.galleryImages) ? allowed.galleryImages : [])
-              .filter((u: any) => typeof u === 'string' && u.trim())
-              .map((u: string) => u.trim())
-          )
-        ).slice(0, 12);
-
-        const productDoc: Product = {
-          id,
-          code,
-          name,
-          brand: sanitizePlainText(allowed.brand || 'SIRO', 120),
-          description: sanitizePlainText(allowed.description || '', 2500),
-          category: primaryCategory,
-          categories: nextCategories,
-          subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
-          collection: colSync.collectionNames[0] || '',
-          collections: colSync.collectionNames,
-          collectionIds: colSync.collectionIds,
-          gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
-          concentration: allowed.concentration ? sanitizePlainText(String(allowed.concentration), 80) : undefined,
-          olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
-          topNotes: allowed.topNotes ? sanitizePlainText(allowed.topNotes, 400) : undefined,
-          heartNotes: allowed.heartNotes ? sanitizePlainText(allowed.heartNotes, 400) : undefined,
-          baseNotes: allowed.baseNotes ? sanitizePlainText(allowed.baseNotes, 400) : undefined,
-          mainAccords: sanitizeStringList(allowed.mainAccords, 16, 60),
-          recommendedSeason: sanitizeStringList(allowed.recommendedSeason, 10, 60),
-          usageOccasion: sanitizeStringList(allowed.usageOccasion, 12, 60),
-          tags: sanitizeStringList(allowed.tags, 20, 50),
-          size: sizeLabel,
-          mainImage: typeof allowed.mainImage === 'string' && allowed.mainImage.trim() ? allowed.mainImage.trim() : undefined,
-          galleryImages: gallery,
-          productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(allowed.productStatus))
-            ? (normalizeProductStatusLower(allowed.productStatus) as Product['productStatus'])
-            : stock <= 0
-            ? 'agotado'
-            : 'activo',
-          catalogStatus: ['borrador', 'publicado', 'archivado'].includes(normalizeProductStatusLower(allowed.catalogStatus))
-            ? (normalizeProductStatusLower(allowed.catalogStatus) as Product['catalogStatus'])
-            : normalizeProductStatusLower(allowed.productStatus) === 'borrador'
-            ? 'borrador'
-            : normalizeProductStatusLower(allowed.productStatus) === 'archivado'
-            ? 'archivado'
-            : 'publicado',
-          sizeMl: sizeMlVal,
-          customAttributes:
-            allowed.customAttributes && typeof allowed.customAttributes === 'object'
-              ? allowed.customAttributes
-              : {},
-          unit: sanitizePlainText(allowed.unit || 'UND', 24),
-          bodega: sanitizePlainText(allowed.bodega || 'Bodega Principal', 120),
-          price,
-          wholesalePrice: allowed.wholesalePrice !== undefined ? Number(allowed.wholesalePrice) : undefined,
-          creditPrice: allowed.creditPrice !== undefined ? Number(allowed.creditPrice) : undefined,
-          cost,
-          taxType: (allowed.taxType as any) || 'sin_iva',
-          taxRate: Number(allowed.taxRate ?? 0),
-          stock,
-          minStock,
-          updatedAt: nowIso,
-        };
-
-        await deps.setDocResilient('productos', id, productDoc, false);
-        if (colSync.changed) {
-          emitRealtime('collections', 'updated', id, req.user?.email, name);
-        }
-
-        if (stock > 0) {
-          const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-          try {
-            await deps.setDocResilient('movimientos_inventario', movId, {
-              id: movId,
-              productId: id,
-              productCode: code,
-              productName: name,
-              type: 'entrada',
-              quantity: stock,
-              previousStock: 0,
-              newStock: stock,
-              unitCost: cost,
-              totalValue: Number((stock * cost).toFixed(2)),
-              concept: 'Registro inicial de producto',
-              reference: code,
-              bodega: productDoc.bodega,
-              user: req.user?.email || 'ADMIN',
-              date: nowIso,
-            });
-          } catch (movErr: any) {
-            if (String(movErr?.code || '') === '23503') {
-              const diag = await buildProductFkDiagnostics(id, code, movErr);
-              return res.status(409).json(diag);
+        const requestedCode = sanitizePlainText(allowed.code || '', 64);
+        const executeCreate = () =>
+          runCreateProductSerialized(async (): Promise<Product> => {
+            const existing = (await deps.getCollectionData('productos')) as Product[];
+            const id = String(allowed.id || `prod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`);
+            const code = requestedCode || computeNextSiroCode(existing);
+            const dupCode = existing.find(
+              (p) => p.id !== id && String(p.code || '').trim().toLowerCase() === code.toLowerCase()
+            );
+            if (dupCode) {
+              const dupErr: any = new Error(
+                `Ya existe un producto con el código ${code} (${dupCode.name}). Usa un código distinto o déjalo vacío para generar uno automático.`
+              );
+              dupErr.statusCode = 409;
+              throw dupErr;
             }
-            throw movErr;
-          }
-        }
 
-        await deps.recordAudit({
-          usuario: req.user?.email || 'ADMIN',
-          rol: req.user?.role,
-          accion: 'CREAR_PRODUCTO',
-          modulo: 'PRODUCTOS',
-          tabla: 'productos',
-          registroId: id,
-          detalle: { code, name, price, stock },
-        });
-        emitRealtime('products', 'created', id, req.user?.email, name);
-        res.status(201).json(productDoc);
+            const price = Math.max(0, Number(allowed.price ?? 0));
+            const cost = Math.max(0, Number(allowed.cost ?? 0));
+            const stock = Math.max(0, Number(allowed.stock ?? 0));
+            const minStock = Math.max(0, Number(allowed.minStock ?? 5));
+            const nowIso = new Date().toISOString();
+
+            const allCollections = (await deps.getCollectionData('siro_collections')) as SiroCollection[];
+            const colSync = await syncProductCollections(id, cleanBody, allowed, allCollections, nowIso, code);
+
+            const nextCategories = sanitizeStringList(
+              [
+                allowed.category || 'Perfumería',
+                ...(Array.isArray(allowed.categories) ? allowed.categories : []),
+              ],
+              12,
+              80
+            );
+            const primaryCategory = sanitizePlainText(allowed.category || nextCategories[0] || 'Perfumería', 120);
+            const sizeMlVal = parseSizeMl(allowed.size, allowed.sizeMl);
+            const sizeLabel =
+              (allowed.size ? sanitizePlainText(String(allowed.size), 60) : '') ||
+              (sizeMlVal ? `${sizeMlVal} ml` : undefined);
+            const gallery = Array.from(
+              new Set(
+                (Array.isArray(allowed.galleryImages) ? allowed.galleryImages : [])
+                  .filter((u: any) => typeof u === 'string' && u.trim())
+                  .map((u: string) => u.trim())
+              )
+            ).slice(0, 12);
+
+            const productDoc: Product = {
+              id,
+              code,
+              name,
+              brand: sanitizePlainText(allowed.brand || 'SIRO', 120),
+              description: sanitizePlainText(allowed.description || '', 2500),
+              category: primaryCategory,
+              categories: nextCategories,
+              subcategory: allowed.subcategory ? sanitizePlainText(allowed.subcategory, 120) : undefined,
+              collection: colSync.collectionNames[0] || '',
+              collections: colSync.collectionNames,
+              collectionIds: colSync.collectionIds,
+              gender: allowed.gender ? sanitizePlainText(allowed.gender, 60) : undefined,
+              concentration: allowed.concentration ? sanitizePlainText(String(allowed.concentration), 80) : undefined,
+              olfactoryFamily: allowed.olfactoryFamily ? sanitizePlainText(allowed.olfactoryFamily, 120) : undefined,
+              topNotes: allowed.topNotes ? sanitizePlainText(allowed.topNotes, 400) : undefined,
+              heartNotes: allowed.heartNotes ? sanitizePlainText(allowed.heartNotes, 400) : undefined,
+              baseNotes: allowed.baseNotes ? sanitizePlainText(allowed.baseNotes, 400) : undefined,
+              mainAccords: sanitizeStringList(allowed.mainAccords, 16, 60),
+              recommendedSeason: sanitizeStringList(allowed.recommendedSeason, 10, 60),
+              usageOccasion: sanitizeStringList(allowed.usageOccasion, 12, 60),
+              tags: sanitizeStringList(allowed.tags, 20, 50),
+              size: sizeLabel,
+              mainImage: typeof allowed.mainImage === 'string' && allowed.mainImage.trim() ? allowed.mainImage.trim() : undefined,
+              galleryImages: gallery,
+              productStatus: ['activo', 'borrador', 'archivado', 'agotado'].includes(normalizeProductStatusLower(allowed.productStatus))
+                ? (normalizeProductStatusLower(allowed.productStatus) as Product['productStatus'])
+                : stock <= 0
+                ? 'agotado'
+                : 'activo',
+              catalogStatus: ['borrador', 'publicado', 'archivado'].includes(normalizeProductStatusLower(allowed.catalogStatus))
+                ? (normalizeProductStatusLower(allowed.catalogStatus) as Product['catalogStatus'])
+                : normalizeProductStatusLower(allowed.productStatus) === 'borrador'
+                ? 'borrador'
+                : normalizeProductStatusLower(allowed.productStatus) === 'archivado'
+                ? 'archivado'
+                : 'publicado',
+              sizeMl: sizeMlVal,
+              customAttributes:
+                allowed.customAttributes && typeof allowed.customAttributes === 'object'
+                  ? allowed.customAttributes
+                  : {},
+              unit: sanitizePlainText(allowed.unit || 'UND', 24),
+              bodega: sanitizePlainText(allowed.bodega || 'Bodega Principal', 120),
+              price,
+              wholesalePrice: allowed.wholesalePrice !== undefined ? Number(allowed.wholesalePrice) : undefined,
+              creditPrice: allowed.creditPrice !== undefined ? Number(allowed.creditPrice) : undefined,
+              cost,
+              taxType: (allowed.taxType as any) || 'sin_iva',
+              taxRate: Number(allowed.taxRate ?? 0),
+              stock,
+              minStock,
+              updatedAt: nowIso,
+            };
+
+            await deps.setDocResilient('productos', id, productDoc, false);
+            if (colSync.changed) {
+              emitRealtime('collections', 'updated', id, req.user?.email, name);
+            }
+
+            if (stock > 0) {
+              const movId = `mov_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+              await deps.setDocResilient('movimientos_inventario', movId, {
+                id: movId,
+                productId: id,
+                productCode: code,
+                productName: name,
+                type: 'entrada',
+                quantity: stock,
+                previousStock: 0,
+                newStock: stock,
+                unitCost: cost,
+                totalValue: Number((stock * cost).toFixed(2)),
+                concept: 'Registro inicial de producto',
+                reference: code,
+                bodega: productDoc.bodega,
+                user: req.user?.email || 'ADMIN',
+                date: nowIso,
+              });
+            }
+
+            await deps.recordAudit({
+              usuario: req.user?.email || 'ADMIN',
+              rol: req.user?.role,
+              accion: 'CREAR_PRODUCTO',
+              modulo: 'PRODUCTOS',
+              tabla: 'productos',
+              registroId: id,
+              detalle: { code, name, price, stock },
+            });
+            emitRealtime('products', 'created', id, req.user?.email, name);
+            return productDoc;
+          });
+
+        const promise = executeCreate();
+        if (idempotencyKey) inFlightCreateProducts.set(idempotencyKey, promise);
+        let created: Product;
+        try {
+          created = await promise;
+          if (idempotencyKey) {
+            recentCreateProducts.set(idempotencyKey, { product: created, expiresAt: Date.now() + 60_000 });
+          }
+        } finally {
+          if (idempotencyKey) inFlightCreateProducts.delete(idempotencyKey);
+        }
+        return res.status(201).json(created);
       } catch (e: any) {
+        if (e?.statusCode === 409) {
+          return res.status(409).json({ error: e.message });
+        }
         const pgCode = String(e?.code || '');
         if (pgCode === '23503') {
           const reqBody = req.body || {};
@@ -1013,6 +1087,23 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
 
         const cleanBody = sanitizeInputValueDeep(req.body || {});
         const allowed = pickAllowedFields<Record<string, any>>(cleanBody, PRODUCT_ALLOWED_KEYS);
+        if (allowed.code !== undefined) {
+          const nextCode = sanitizePlainText(String(allowed.code || ''), 64);
+          if (nextCode) {
+            const allExisting = (await deps.getCollectionData('productos')) as Product[];
+            const dup = allExisting.find(
+              (p) => p.id !== id && String(p.code || '').trim().toLowerCase() === nextCode.toLowerCase()
+            );
+            if (dup) {
+              return res.status(409).json({
+                error: `Ya existe otro producto con el código ${nextCode} (${dup.name}).`,
+              });
+            }
+            allowed.code = nextCode;
+          } else {
+            allowed.code = existing.code;
+          }
+        }
         const nextStock =
           allowed.stock !== undefined ? Math.max(0, Number(allowed.stock)) : Number(existing.stock ?? 0);
         const nextStatus =
@@ -1202,8 +1293,15 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
       try {
         const source = (await deps.getDocResilient('productos', String(req.params.id))) as Product | null;
         if (!source) return res.status(404).json({ error: 'Producto origen no encontrado.' });
+        const allExisting = (await deps.getCollectionData('productos')) as Product[];
+        const usedCodes = new Set(allExisting.map((p) => String(p.code || '').trim().toLowerCase()).filter(Boolean));
         const newId = `prod_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-        const newCode = `${source.code}-COP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        let newCode = `${source.code}-COP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        let guard = 0;
+        while (usedCodes.has(newCode.toLowerCase()) && guard < 20) {
+          newCode = `${source.code}-COP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+          guard += 1;
+        }
         const duplicate: Product = {
           ...source,
           id: newId,

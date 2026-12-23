@@ -149,6 +149,10 @@ export default function SiroProductsView({
   const [previewImgIdx, setPreviewImgIdx] = useState(0);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const createRequestIdRef = useRef<string>('');
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const duplicatingRef = useRef<Set<string>>(new Set());
 
   // Inline chip inputs inside modal
   const [newAccord, setNewAccord] = useState('');
@@ -355,6 +359,7 @@ export default function SiroProductsView({
     setEditing(null);
     setModalTab('general');
     resetInlineInputs();
+    createRequestIdRef.current = `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const defaultCat = categoryOptions[0] || 'Perfumería';
     setForm({
       code: '',
@@ -606,6 +611,7 @@ export default function SiroProductsView({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current || saving) return;
     const missing: Array<{ key: string; label: string; tab: ModalTab }> = [];
 
     if (!form.name.trim()) {
@@ -677,6 +683,7 @@ export default function SiroProductsView({
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     setModalError(null);
     setMissingFieldErrors([]);
@@ -749,10 +756,14 @@ export default function SiroProductsView({
         });
         setBanner({ type: 'ok', text: `Producto "${payload.name}" y su ficha unificada actualizados.` });
       } else {
+        const reqId =
+          createRequestIdRef.current ||
+          (createRequestIdRef.current = `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
         await siroApiFetch('/api/siro/products', {
           method: 'POST',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, clientRequestId: reqId }),
         });
+        createRequestIdRef.current = '';
         setBanner({ type: 'ok', text: `Producto "${payload.name}" registrado con su ficha completa.` });
       }
       setModalOpen(false);
@@ -777,18 +788,26 @@ export default function SiroProductsView({
         }
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   const handleDuplicate = async (p: Product) => {
+    const pid = String(p.id);
+    if (duplicatingRef.current.has(pid)) return;
+    duplicatingRef.current.add(pid);
+    setDuplicatingId(pid);
     try {
       await siroApiFetch(`/api/siro/products/${p.id}/duplicate`, { method: 'POST' });
-      setBanner({ type: 'ok', text: `Producto "${p.name}" duplicado como borrador.` });
+      setBanner({ type: 'ok', text: `Producto "${p.name}" duplicado como borrador con código único.` });
       await loadCatalog();
       onRefreshProducts();
     } catch (err: any) {
       setBanner({ type: 'error', text: err?.message || 'Error duplicando producto.' });
+    } finally {
+      duplicatingRef.current.delete(pid);
+      setDuplicatingId((curr) => (curr === pid ? null : curr));
     }
   };
 
@@ -1329,9 +1348,10 @@ export default function SiroProductsView({
                           {canCreate && (
                             <button
                               type="button"
+                              disabled={duplicatingId === String(p.id)}
                               onClick={() => void handleDuplicate(p)}
-                              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-950 hover:bg-slate-100 cursor-pointer"
-                              title="Duplicar"
+                              className="p-1.5 rounded-lg text-slate-600 hover:text-slate-950 hover:bg-slate-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              title="Duplicar con código único"
                             >
                               <Copy size={14} />
                             </button>
@@ -2721,9 +2741,12 @@ export default function SiroProductsView({
                     <button
                       type="submit"
                       disabled={saving || uploadingImg}
-                      className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      aria-busy={saving}
+                      className={`px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                        saving ? 'pointer-events-none' : ''
+                      }`}
                     >
-                      {saving ? 'Guardando...' : 'Guardar Perfume'}
+                      {saving ? 'Guardando...' : uploadingImg ? 'Subiendo imagen...' : 'Guardar Perfume'}
                     </button>
                   )}
                 </div>
