@@ -57,6 +57,7 @@ import { hoyLocal } from '../utils/dateUtils';
 import { useUserPermissions } from '../hooks/useUserPermissions';
 import ConfirmDialog from './ConfirmDialog';
 import SiroInventorySpaceManager from './SiroInventorySpaceManager';
+import SiroProductsView from './SiroProductsView';
 
 const DEFAULT_UNITS: UnitOfMeasure[] = [
   { id: 'unit-und', code: 'UND', name: 'Unidad', abbreviation: 'und' },
@@ -150,6 +151,8 @@ interface InventoryViewProps {
   onDeleteProduct: (productId: string) => void;
   onImportProducts: (imported: Product[]) => void;
   onAddCategory?: (category: string) => void;
+  onRefreshProducts?: () => void;
+  onProductDeleted?: (productId: string) => void;
 }
 
 type MainTabType = 'productos' | 'parametros' | 'utilidades';
@@ -166,10 +169,12 @@ export default function InventoryView({
   onUpdateProduct,
   onDeleteProduct,
   onImportProducts,
-  onAddCategory
+  onAddCategory,
+  onRefreshProducts,
+  onProductDeleted
 }: InventoryViewProps) {
   const { can } = useUserPermissions();
-  const canCrearProd = can('inventario.crear');
+  const canCrearProd = can('inventario.crear') || can('productos.crear') || can('productos.editar');
   const canAjustes = can('inventario.ajustes');
   const canCostos = can('inventario.costos');
   const canImportar = can('inventario.importar');
@@ -178,6 +183,7 @@ export default function InventoryView({
   const [activeMainTab, setActiveMainTab] = useState<MainTabType>('productos');
   const [paramSubTab, setParamSubTab] = useState<ParamSubTab>('unidades');
   const [utilSubTab, setUtilSubTab] = useState<UtilSubTab>('movimientos');
+  const [createProductTrigger, setCreateProductTrigger] = useState(0);
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const showInvToast = (text: string, type: 'success' | 'error' = 'error') => {
     setToastMsg({ text, type });
@@ -2422,7 +2428,7 @@ export default function InventoryView({
               <Package size={18} />
             </div>
             <h2 className="text-base font-black text-slate-850 tracking-tight truncate">
-              Gestión de Inventarios
+              Inventario, Productos y Fichas SIRO
             </h2>
           </div>
 
@@ -2436,10 +2442,10 @@ export default function InventoryView({
                   ? 'bg-blue-600 text-white shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
               }`}
-              title="Catálogo, existencias y alta de ítems"
+              title="Catálogo unificado, fichas olfativas, fotos, publicación web y stock"
             >
               <Package size={14} />
-              <span>Ingreso de Productos</span>
+              <span>Productos y Fichas</span>
               <span className={`px-1.5 py-0.2 text-[10px] rounded-full font-mono font-bold ${
                 activeMainTab === 'productos' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
@@ -2480,12 +2486,15 @@ export default function InventoryView({
           {canCrearProd && (
             <button
               type="button"
-              onClick={handleOpenCreate}
+              onClick={() => {
+                setActiveMainTab('productos');
+                setCreateProductTrigger((n) => n + 1);
+              }}
               className="py-1.5 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer transition shadow-2xs whitespace-nowrap"
-              title="Registrar e ingresar un nuevo producto al inventario"
+              title="Registrar un nuevo perfume/producto con ficha olfativa, fotos y publicación web"
             >
               <Plus size={15} className="stroke-[2.5]" />
-              <span>Ingresar Producto Nuevo</span>
+              <span>Nuevo Producto / Ficha</span>
             </button>
           )}
         </div>
@@ -2681,353 +2690,47 @@ export default function InventoryView({
             </div>
           </div>
 
-          {/* Tarjeta Unificada: Barra de Filtros Compacta + Tabla de Productos Maximizada */}
-          <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            {/* Toolbar Integrada */}
-            <div className="px-3 py-2 border-b border-slate-100 flex flex-col lg:flex-row gap-2 items-center justify-between bg-slate-50/40">
-              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-                <div className="relative w-full sm:w-56 sm:flex-1 sm:min-w-[180px]">
-                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                  <input
-                    type="text"
-                    placeholder="Buscar por nombre o SKU..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-8 pr-2.5 py-1.5 bg-white rounded-lg text-xs border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 text-slate-855"
-                  />
-                </div>
-
-                <select
-                  value={selectedCategory}
-                  onChange={(e) => {
-                    setSelectedCategory(e.target.value);
-                    setSelectedSubcategoryFilter('Todas');
-                  }}
-                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-600 focus:outline-none cursor-pointer focus:ring-1 focus:ring-blue-500"
-                >
-                  <option value="Todos">Todas las Categorías</option>
-                  {categories.map(cat => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-
-                <select
-                  value={selectedBodegaFilter}
-                  onChange={(e) => setSelectedBodegaFilter(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-600 focus:outline-none cursor-pointer focus:ring-1 focus:ring-blue-500"
-                >
-                  <option value="Todas">Todas las Bodegas</option>
-                  {bodegas.map(b => (
-                    <option key={b.id} value={b.name}>{b.name}</option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => setFilterLowStock(!filterLowStock)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                    filterLowStock 
-                      ? 'bg-rose-100 text-rose-700 border border-rose-200' 
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <AlertCircle size={13} />
-                  <span>Stock Crítico</span>
-                </button>
-
-                <div className="relative" ref={categoryFilterRef}>
+          {/* Módulo unificado: Productos + Fichas Olfativas + Fotos + Colecciones + Publicación Web (guardado directo por API) */}
+          <SiroProductsView
+            embedded
+            products={products}
+            bodegas={bodegas.map((b) => ({ id: b.id, name: b.name }))}
+            externalCreateTrigger={createProductTrigger}
+            onRefreshProducts={() => {
+              if (onRefreshProducts) {
+                onRefreshProducts();
+              } else {
+                void syncWorker.pullAllWatchedNow();
+              }
+            }}
+            onProductDeleted={onProductDeleted}
+            headerActions={
+              canImportar ? (
+                <>
                   <button
                     type="button"
-                    onClick={() => setShowCategoryFilterMenu(prev => !prev)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                      selectedCategory !== 'Todos' || showCategoryFilterMenu
-                        ? 'bg-blue-50 text-blue-700 border-blue-200'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                    title="Filtrar lista de productos por categoría o subcategoría"
+                    onClick={handleDownloadExcelTemplate}
+                    className="py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    title="Descargar Plantilla de Excel vacía con formato para importar productos"
                   >
-                    <Layers size={13} className="text-blue-600" />
-                    <span>
-                      {selectedCategory === 'Todos'
-                        ? 'Categorías'
-                        : selectedSubcategoryFilter !== 'Todas'
-                          ? `${selectedCategory} › ${selectedSubcategoryFilter}`
-                          : selectedCategory}
-                    </span>
-                    <span className={`px-1.5 py-0.2 text-[10px] rounded-full font-mono ${
-                      selectedCategory !== 'Todos'
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-200 text-slate-700'
-                    }`}>
-                      {categories.length}
-                    </span>
+                    <FileSpreadsheet size={14} className="text-emerald-600" />
+                    <span>Plantilla Excel</span>
                   </button>
 
-                  {showCategoryFilterMenu && (
-                    <div className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-2rem)] bg-white rounded-xl border border-slate-200 shadow-xl z-40 overflow-hidden">
-                      <div className="px-3 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
-                        <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
-                          Filtrar por Categoría
-                        </span>
-                        {selectedCategory !== 'Todos' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedCategory('Todos');
-                              setSelectedSubcategoryFilter('Todas');
-                              setShowCategoryFilterMenu(false);
-                            }}
-                            className="text-[11px] font-bold text-blue-600 hover:text-blue-800 cursor-pointer"
-                          >
-                            Limpiar
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedCategory('Todos');
-                            setSelectedSubcategoryFilter('Todas');
-                            setShowCategoryFilterMenu(false);
-                          }}
-                          className={`w-full px-3 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
-                            selectedCategory === 'Todos'
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          <span>Todas las Categorías</span>
-                          <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
-                            selectedCategory === 'Todos' ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-600'
-                          }`}>
-                            {products.length}
-                          </span>
-                        </button>
-
-                        {categories.map(cat => {
-                          const catCount = products.filter(p => p.category === cat).length;
-                          const catSubs = subcategories.filter(s => s.categoryName === cat);
-                          const isCatSelected = selectedCategory === cat && selectedSubcategoryFilter === 'Todas';
-
-                          return (
-                            <div key={cat} className="space-y-0.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedCategory(cat);
-                                  setSelectedSubcategoryFilter('Todas');
-                                  setShowCategoryFilterMenu(false);
-                                }}
-                                className={`w-full px-3 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
-                                  isCatSelected
-                                    ? 'bg-blue-600 text-white'
-                                    : selectedCategory === cat
-                                      ? 'bg-blue-50 text-blue-700'
-                                      : 'text-slate-700 hover:bg-slate-100'
-                                }`}
-                              >
-                                <span className="truncate">{cat}</span>
-                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full shrink-0 ${
-                                  isCatSelected ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-600'
-                                }`}>
-                                  {catCount}
-                                </span>
-                              </button>
-
-                              {catSubs.length > 0 && (
-                                <div className="pl-4 space-y-0.5">
-                                  {catSubs.map(sub => {
-                                    const subCount = products.filter(p => p.category === cat && p.subcategory === sub.name).length;
-                                    const isSubSelected = selectedCategory === cat && selectedSubcategoryFilter === sub.name;
-                                    return (
-                                      <button
-                                        key={sub.id}
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedCategory(cat);
-                                          setSelectedSubcategoryFilter(sub.name);
-                                          setShowCategoryFilterMenu(false);
-                                        }}
-                                        className={`w-full px-2.5 py-1 rounded-lg text-left text-[11px] font-medium flex items-center justify-between transition cursor-pointer ${
-                                          isSubSelected
-                                            ? 'bg-blue-600 text-white'
-                                            : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                                        }`}
-                                      >
-                                        <span className="truncate">↳ {sub.name}</span>
-                                        <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full shrink-0 ${
-                                          isSubSelected ? 'bg-blue-500 text-white' : 'bg-slate-100 text-slate-500'
-                                        }`}>
-                                          {subCount}
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto justify-end shrink-0">
-                <span className="text-[11px] font-semibold text-slate-400 mr-1 hidden xl:inline">
-                  {filteredProducts.length} de {products.length}
-                </span>
-                {canImportar && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleDownloadExcelTemplate}
-                      className="py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
-                      title="Descargar Plantilla de Excel vacía con formato para importar productos"
-                    >
-                      <FileSpreadsheet size={14} className="text-emerald-600" />
-                      <span>Plantilla Excel</span>
-                    </button>
-
-                    <label className="py-1.5 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition">
-                      <FileUp size={14} className="text-blue-600" />
-                      <span>Importar Excel</span>
-                      <input 
-                        type="file" 
-                        accept=".xlsx,.xls,.csv,.json" 
-                        onChange={handleImportExcelFile} 
-                        className="hidden" 
-                      />
-                    </label>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Tabla con Altura Maximizada y Encabezado Fijo */}
-            <div className="overflow-auto overscroll-x-contain max-h-[65dvh] md:max-h-[calc(100vh-255px)] min-h-[260px] md:min-h-[420px]">
-              <table className="w-full text-left border-collapse">
-                <thead className="sticky top-0 z-10 bg-slate-50">
-                  <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold tracking-wider font-mono">
-                    <th className="py-2 px-4">Código / SKU</th>
-                    <th className="py-2 px-3">Descripción del Item</th>
-                    <th className="py-2 px-3">Categoría / Subcat.</th>
-                    <th className="py-2 px-3 text-right">Costo unit.</th>
-                    <th className="py-2 px-3 text-right">Precio Venta</th>
-                    <th className="py-2 px-3 text-center">Nivel Stock</th>
-                    <th className="py-2 px-3 text-center">Stock Mín.</th>
-                    <th className="py-2 px-4 text-right">Margen %</th>
-                    <th className="py-2 px-4 text-center">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-                  {filteredProducts.map(p => {
-                    const pStock = safeNum(p.stock);
-                    const pMinStock = safeNum(p.minStock);
-                    const pPrice = safeNum(p.price);
-                    const pCost = safeNum(p.cost);
-                    const isOutOfStock = pStock === 0;
-                    const isLowStock = pStock <= pMinStock && pStock > 0;
-                    const profitDiff = pPrice - pCost;
-                    const marginPercent = pPrice > 0 ? (profitDiff / pPrice) * 100 : 0;
-
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-50/70 transition">
-                        <td className="py-2 px-4 font-mono text-xs font-semibold text-slate-600 whitespace-nowrap">{p.code}</td>
-                        <td className="py-2 px-3">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="font-bold text-slate-800 text-[13px]">{p.name}</span>
-                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-700 font-semibold rounded border border-blue-100">
-                              <Warehouse size={10} />
-                              {p.bodega || 'Bodega Principal - Central'}
-                            </span>
-                            {p.brand && (
-                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded border border-slate-200">
-                                <Tag size={9} />
-                                {p.brand}
-                              </span>
-                            )}
-                            {p.ubicacionBodega && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-500 font-mono">
-                                <MapPin size={10} /> {p.ubicacionBodega}
-                              </span>
-                            )}
-                            {isOutOfStock && <span className="inline-block text-[9.5px] px-1.5 py-0.2 bg-slate-100 text-slate-500 font-bold rounded">Agotado</span>}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-medium w-fit">{p.category}</span>
-                            {p.subcategory && (
-                              <span className="text-[10px] text-slate-400 font-mono">↳ {p.subcategory}</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-600 whitespace-nowrap">
-                          {canCostos ? `C$ ${fmt2(pCost)}` : '••••'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-800 font-bold whitespace-nowrap">C$ {fmt2(pPrice)}</td>
-                        <td className="py-2 px-3">
-                          <div className="flex items-center justify-center">
-                            <span
-                              className={`px-2.5 py-0.5 font-mono tabular-nums font-bold rounded-md text-xs whitespace-nowrap ${
-                                isOutOfStock
-                                  ? 'bg-rose-50 text-rose-600'
-                                  : isLowStock
-                                    ? 'bg-amber-50 text-amber-600'
-                                    : 'bg-emerald-50 text-emerald-600'
-                              }`}
-                            >
-                              {pStock} unids
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2 px-3 text-center font-mono text-slate-400 text-xs">{pMinStock}</td>
-                        <td className="py-2 px-4 text-right whitespace-nowrap">
-                          <span className={`text-xs font-mono font-semibold ${marginPercent > 40 ? 'text-emerald-600' : 'text-slate-500'}`}>
-                            {canCostos ? `${fmt1(marginPercent)}%` : '••%'}
-                          </span>
-                        </td>
-                        <td className="py-2 px-4 text-center">
-                          {canCrearProd ? (
-                            <div className="flex items-center justify-center gap-1">
-                              <button
-                                onClick={() => handleOpenEdit(p)}
-                                title="Editar Ficha Producto"
-                                className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition cursor-pointer"
-                              >
-                                <Edit2 size={14} />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteCheck(p.id, p.name)}
-                                title="Eliminar del catálogo"
-                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">Lectura</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-
-                  {filteredProducts.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="py-12 text-center text-slate-400">
-                        No se encontraron productos en el inventario.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                  <label className="py-1.5 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition">
+                    <FileUp size={14} className="text-blue-600" />
+                    <span>Importar Excel</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.json"
+                      onChange={handleImportExcelFile}
+                      className="hidden"
+                    />
+                  </label>
+                </>
+              ) : undefined
+            }
+          />
         </div>
       )}
 

@@ -105,15 +105,6 @@ const ALL_MODULES: ModuleItem[] = [
     keywords: ['dashboard', 'panel', 'inicio', 'resumen', 'kpi', 'metricas', 'graficos', 'principal']
   },
   {
-    id: 'productos',
-    label: 'Productos y Fichas SIRO',
-    shortLabel: 'Productos y Fichas',
-    icon: Sparkles,
-    category: 'Catálogo SIRO',
-    description: 'Módulo único de perfumes: precios, stock, ficha olfativa, imágenes, colecciones, vista previa y publicación web',
-    keywords: ['perfume', 'producto', 'ficha', 'olfativa', 'acordes', 'marca', 'imagen', 'borrador', 'publicado', 'vista previa', 'concentracion', 'catalogo']
-  },
-  {
     id: 'colecciones',
     label: 'Colecciones Visuales SIRO',
     shortLabel: 'Colecciones',
@@ -178,12 +169,12 @@ const ALL_MODULES: ModuleItem[] = [
   },
   {
     id: 'inventario',
-    label: 'Inventario y Almacén',
+    label: 'Inventario, Productos y Fichas SIRO',
     shortLabel: 'Inventario',
     icon: Package,
     category: 'Operaciones',
-    description: 'Catálogo de productos, stock en tiempo real, ajustes de inventario y kardex',
-    keywords: ['producto', 'stock', 'almacen', 'kardex', 'ajuste', 'codigo barras', 'articulo']
+    description: 'Módulo único: perfumes, ficha olfativa, fotos, colecciones, publicación web, stock, ajustes y kardex',
+    keywords: ['producto', 'perfume', 'ficha', 'olfativa', 'acordes', 'imagen', 'catalogo', 'publicado', 'borrador', 'stock', 'almacen', 'kardex', 'ajuste', 'codigo barras', 'articulo']
   },
   {
     id: 'caja',

@@ -1710,7 +1710,7 @@ async function runSchemaAndSeed(): Promise<boolean> {
       alreadySegmented: prevSegmented.rows.length > 0,
     });
 
-    // Eliminar de forma segura las 7 tablas obsoletas (catálogo contable antiguo, app_documents y users)
+    // Eliminar de forma segura las 13 tablas obsoletas o sin uso activo (catálogo contable antiguo, app_documents, users y tablas descartadas)
     for (const obsoleteTbl of OBSOLETE_ERP_TABLES) {
       await client.query(`SAVEPOINT sp_drop_${obsoleteTbl}`);
       try {

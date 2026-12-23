@@ -95,7 +95,6 @@ const ReportesView = lazyWithRetry(() => import('./components/ReportesView'));
 const ParametrosGeneralesView = lazyWithRetry(() => import('./components/ParametrosGeneralesView'));
 const UsuariosView = lazyWithRetry(() => import('./components/UsuariosView'));
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView'));
-const SiroProductsView = lazyWithRetry(() => import('./components/SiroProductsView'));
 const SiroCollectionsView = lazyWithRetry(() => import('./components/SiroCollectionsView'));
 const SiroAttributesView = lazyWithRetry(() => import('./components/SiroAttributesView'));
 const SiroClubView = lazyWithRetry(() => import('./components/SiroClubView'));
@@ -314,7 +313,6 @@ const NAVIGATION_SECTIONS: NavSection[] = [
     key: 'catalogo_siro',
     title: '-catálogo siro',
     items: [
-      { id: 'productos', label: 'Productos y Fichas', icon: Sparkles },
       { id: 'colecciones', label: 'Colecciones', icon: Layers },
       { id: 'atributos', label: 'Atributos & Categorías', icon: Sliders },
       { id: 'siro_club', label: 'SIRO CLUB', icon: Gift },
@@ -327,7 +325,7 @@ const NAVIGATION_SECTIONS: NavSection[] = [
       { id: 'ventas', label: 'Ventas', icon: ShoppingBag },
       { id: 'compras', label: 'Compras', icon: ShoppingBag },
       { id: 'gastos', label: 'Gastos', icon: DollarSign },
-      { id: 'inventario', label: 'Inventario', icon: Package, hasBadge: true },
+      { id: 'inventario', label: 'Inventario y Productos', icon: Package, hasBadge: true },
     ]
   },
   {
@@ -2944,7 +2942,8 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'inventario' && allowedTabs.has('inventario') && (
+              {(activeTab === 'inventario' || activeTab === 'productos' || activeTab === 'fichas_productos') &&
+                (allowedTabs.has('inventario') || allowedTabs.has('productos') || allowedTabs.has('fichas_productos')) && (
                 <InventoryView
                   products={products}
                   categories={categories}
@@ -2956,6 +2955,17 @@ export default function App() {
                   onDeleteProduct={handleDeleteProduct}
                   onImportProducts={handleImportProducts}
                   onAddCategory={handleAddCategory}
+                  onRefreshProducts={() => {
+                    void syncWorker.pullAllWatchedNow();
+                  }}
+                  onProductDeleted={(deletedId) => {
+                    setProducts((prev) => {
+                      const next = prev.filter((p) => String(p.id) !== String(deletedId));
+                      localStorage.setItem('pos_products', JSON.stringify(next));
+                      syncWorker.syncSnapshotFromRemote('productos', next);
+                      return next;
+                    });
+                  }}
                 />
               )}
 
@@ -3067,23 +3077,6 @@ export default function App() {
                   onRestoreSystem={handleRestoreSystem}
                   onClearSystemData={handleClearSystemData}
                   onLoadDemoData={handleLoadDemoData}
-                />
-              )}
-              {(activeTab === 'productos' || activeTab === 'fichas_productos') &&
-                (allowedTabs.has('productos') || allowedTabs.has('fichas_productos')) && (
-                <SiroProductsView
-                  products={products}
-                  onRefreshProducts={() => {
-                    void syncWorker.pullAllWatchedNow();
-                  }}
-                  onProductDeleted={(deletedId) => {
-                    setProducts((prev) => {
-                      const next = prev.filter((p) => String(p.id) !== String(deletedId));
-                      localStorage.setItem('pos_products', JSON.stringify(next));
-                      syncWorker.syncSnapshotFromRemote('productos', next);
-                      return next;
-                    });
-                  }}
                 />
               )}
               {activeTab === 'colecciones' && allowedTabs.has('colecciones') && (

@@ -147,7 +147,7 @@ export default function SiroDashboardPanel({ onNavigate }: SiroDashboardPanelPro
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <button
           type="button"
-          onClick={() => onNavigate?.('productos')}
+          onClick={() => onNavigate?.('inventario')}
           className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-xl px-4 py-3 cursor-pointer"
         >
           <div className="text-[11px] text-slate-500">Productos Registrados</div>

@@ -71,6 +71,10 @@ interface SiroProductsViewProps {
   products: Product[];
   onRefreshProducts: () => void;
   onProductDeleted?: (productId: string) => void;
+  embedded?: boolean;
+  headerActions?: React.ReactNode;
+  externalCreateTrigger?: number;
+  bodegas?: Array<{ id: string; name: string }>;
 }
 
 function appendUniqueTag(list: string[], value: string): string[] {
@@ -99,10 +103,19 @@ function toggleCsvToken(current: string, token: string): string {
   return [...parts, clean].join(', ');
 }
 
-export default function SiroProductsView({ products, onRefreshProducts, onProductDeleted }: SiroProductsViewProps) {
+export default function SiroProductsView({
+  products,
+  onRefreshProducts,
+  onProductDeleted,
+  embedded = false,
+  headerActions,
+  externalCreateTrigger,
+  bodegas = [],
+}: SiroProductsViewProps) {
   const { can } = useUserPermissions();
   const canCreate = can('productos.crear') || can('inventario.crear');
   const canEdit = can('productos.editar') || can('inventario.crear');
+  const canCostos = can('inventario.costos') || can('productos.editar') || can('productos.crear');
   const canPublish =
     can('productos.publicar') || can('fichas_productos.publicar') || can('productos.editar') || can('inventario.crear');
   const canDelete = can('productos.eliminar') || can('inventario.crear');
@@ -123,6 +136,8 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
   const [brandFilter, setBrandFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [collectionFilter, setCollectionFilter] = useState('');
+  const [bodegaFilter, setBodegaFilter] = useState('');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'todos_activos' | 'activo' | 'borrador' | 'agotado' | 'archivado'>('todos_activos');
 
   // Create/Edit Modal
@@ -297,11 +312,14 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
         const colNames = getProductCollectionNames(p);
         if (!colNames.some((n) => n.toLowerCase() === collectionFilter.toLowerCase())) return false;
       }
+      if (bodegaFilter && (p.bodega || 'Bodega Principal') !== bodegaFilter) return false;
+      if (lowStockOnly && Number(p.stock || 0) > Number(p.minStock ?? 5)) return false;
       if (!query) return true;
       const haystack = [
         p.name,
         p.code,
         p.brand,
+        p.bodega,
         p.category,
         ...(Array.isArray(p.categories) ? p.categories : []),
         p.concentration,
@@ -317,7 +335,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(query));
     });
-  }, [displayProducts, q, brandFilter, categoryFilter, collectionFilter, statusFilter, getProductCollectionNames]);
+  }, [displayProducts, q, brandFilter, categoryFilter, collectionFilter, bodegaFilter, lowStockOnly, statusFilter, getProductCollectionNames]);
 
   const resetInlineInputs = () => {
     setNewAccord('');
@@ -330,7 +348,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
     setModalError(null);
   };
 
-  const openCreateModal = () => {
+  const openCreateModal = useCallback(() => {
     setEditing(null);
     setModalTab('general');
     resetInlineInputs();
@@ -361,7 +379,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       tags: [],
       sizeMl: '100',
       size: '100 ml',
-      bodega: 'Bodega Principal',
+      bodega: bodegas[0]?.name || 'Bodega Principal',
       mainImage: '',
       galleryImages: [],
       productStatus: 'activo',
@@ -369,7 +387,19 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       customAttributes: {},
     });
     setModalOpen(true);
-  };
+  }, [bodegas, categoryOptions]);
+
+  const prevCreateTriggerRef = useRef<number | undefined>(externalCreateTrigger);
+  useEffect(() => {
+    if (
+      externalCreateTrigger !== undefined &&
+      prevCreateTriggerRef.current !== externalCreateTrigger &&
+      externalCreateTrigger > 0
+    ) {
+      openCreateModal();
+    }
+    prevCreateTriggerRef.current = externalCreateTrigger;
+  }, [externalCreateTrigger, openCreateModal]);
 
   const openEditModal = (p: CatalogProduct, initialTab: ModalTab = 'general') => {
     setEditing(p);
@@ -924,28 +954,30 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
   };
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="text-xs text-slate-500">Módulo Unificado · Catálogo Maestro SIRO</div>
-          <h1 className="text-xl font-bold text-slate-950 tracking-tight mt-0.5">
-            Productos y Fichas SIRO
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Datos ERP, pirámide y acordes olfativos, galería, categorías, colecciones, vista previa web y publicación en un solo lugar.
-          </p>
+    <div className={embedded ? 'space-y-3' : 'space-y-6'}>
+      {!embedded && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <div className="text-xs text-slate-500">Módulo Unificado · Catálogo Maestro SIRO</div>
+            <h1 className="text-xl font-bold text-slate-950 tracking-tight mt-0.5">
+              Productos y Fichas SIRO
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Datos ERP, pirámide y acordes olfativos, galería, categorías, colecciones, vista previa web y publicación en un solo lugar.
+            </p>
+          </div>
+          {canCreate && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus size={15} />
+              <span>Nuevo Perfume</span>
+            </button>
+          )}
         </div>
-        {canCreate && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus size={15} />
-            <span>Nuevo Perfume</span>
-          </button>
-        )}
-      </div>
+      )}
 
       {banner && (
         <div
@@ -963,58 +995,100 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
       )}
 
       {/* Search & Filters */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Buscar nombre, código o notas..."
-            className="w-full h-9 pl-8 pr-3 border border-slate-200 rounded-xl text-xs"
-          />
+      <div className={`bg-white border border-slate-200 ${embedded ? 'rounded-xl p-3' : 'rounded-2xl p-4'} space-y-2.5`}>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div className="relative">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Buscar nombre, código o notas..."
+              className="w-full h-9 pl-8 pr-3 border border-slate-200 rounded-xl text-xs"
+            />
+          </div>
+          <select
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+            className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">Todas las marcas</option>
+            {brands.map((b) => (
+              <option key={b} value={b}>{b}</option>
+            ))}
+          </select>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">Todas las categorías</option>
+            {categoryOptions.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          <select
+            value={collectionFilter}
+            onChange={(e) => setCollectionFilter(e.target.value)}
+            className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">Todas las colecciones</option>
+            {collections.map((c) => (
+              <option key={c.id} value={c.name}>{c.name}</option>
+            ))}
+          </select>
+          <select
+            value={bodegaFilter}
+            onChange={(e) => setBodegaFilter(e.target.value)}
+            className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
+          >
+            <option value="">Todas las bodegas</option>
+            {Array.from(
+              new Set([
+                ...bodegas.map((b) => b.name),
+                ...displayProducts.map((p) => p.bodega || 'Bodega Principal'),
+              ])
+            )
+              .filter(Boolean)
+              .sort()
+              .map((bName) => (
+                <option key={bName} value={bName}>{bName}</option>
+              ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
+          >
+            <option value="todos_activos">Activos / Borrador / Agotados</option>
+            <option value="activo">Solo Activos</option>
+            <option value="agotado">Agotados</option>
+            <option value="borrador">Borradores</option>
+            <option value="archivado">Archivados</option>
+          </select>
         </div>
-        <select
-          value={brandFilter}
-          onChange={(e) => setBrandFilter(e.target.value)}
-          className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
-        >
-          <option value="">Todas las marcas</option>
-          {brands.map((b) => (
-            <option key={b} value={b}>{b}</option>
-          ))}
-        </select>
-        <select
-          value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
-          className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
-        >
-          <option value="">Todas las categorías</option>
-          {categoryOptions.map((c) => (
-            <option key={c} value={c}>{c}</option>
-          ))}
-        </select>
-        <select
-          value={collectionFilter}
-          onChange={(e) => setCollectionFilter(e.target.value)}
-          className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
-        >
-          <option value="">Todas las colecciones</option>
-          {collections.map((c) => (
-            <option key={c.id} value={c.name}>{c.name}</option>
-          ))}
-        </select>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as any)}
-          className="h-9 px-3 border border-slate-200 rounded-xl text-xs bg-white"
-        >
-          <option value="todos_activos">Activos / Borrador / Agotados</option>
-          <option value="activo">Solo Activos</option>
-          <option value="agotado">Agotados</option>
-          <option value="borrador">Borradores</option>
-          <option value="archivado">Archivados</option>
-        </select>
+
+        {(embedded || headerActions) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLowStockOnly((prev) => !prev)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                  lowStockOnly
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {lowStockOnly ? 'Mostrando stock crítico' : 'Filtrar stock crítico'}
+              </button>
+              <span className="text-[11px] font-medium text-slate-500">
+                {filteredProducts.length} de {displayProducts.length} productos · Guardado directo al servidor y catálogo web
+              </span>
+            </div>
+            {headerActions && <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>}
+          </div>
+        )}
       </div>
 
       {/* Table */}
@@ -1100,7 +1174,7 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                        ${Number(p.cost || 0).toFixed(2)}
+                        {canCostos ? `$${Number(p.cost || 0).toFixed(2)}` : '••••'}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-950">
                         ${Number(p.price || 0).toFixed(2)}
@@ -1487,16 +1561,17 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                       />
                     </div>
 
-                    <div className="sm:col-span-3 border-t border-slate-100 pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="sm:col-span-3 border-t border-slate-100 pt-3 grid grid-cols-2 sm:grid-cols-5 gap-3">
                       <div>
                         <label className="block font-medium text-slate-700 mb-1">Precio de compra ($)</label>
                         <input
                           type="number"
                           step="0.01"
                           min={0}
+                          disabled={!canCostos}
                           value={form.cost}
                           onChange={(e) => setForm((f) => ({ ...f, cost: Number(e.target.value || 0) }))}
-                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                          className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl disabled:bg-slate-50 disabled:text-slate-400"
                         />
                       </div>
                       <div>
@@ -1529,6 +1604,31 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                           onChange={(e) => setForm((f) => ({ ...f, minStock: Number(e.target.value || 0) }))}
                           className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
                         />
+                      </div>
+                      <div className="col-span-2 sm:col-span-1">
+                        <label className="block font-medium text-slate-700 mb-1">Bodega</label>
+                        {bodegas.length > 0 ? (
+                          <select
+                            value={form.bodega}
+                            onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
+                            className="w-full h-9 px-3 border border-slate-200 rounded-xl bg-white"
+                          >
+                            {!bodegas.some((b) => b.name === form.bodega) && form.bodega && (
+                              <option value={form.bodega}>{form.bodega}</option>
+                            )}
+                            {bodegas.map((b) => (
+                              <option key={b.id} value={b.name}>{b.name}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={form.bodega}
+                            onChange={(e) => setForm((f) => ({ ...f, bodega: e.target.value }))}
+                            placeholder="Bodega Principal"
+                            className="w-full h-9 px-3 border border-slate-200 rounded-xl"
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -2473,9 +2573,10 @@ export default function SiroProductsView({ products, onRefreshProducts, onProduc
                 <input
                   type="number"
                   step="0.01"
+                  disabled={!canCostos}
                   value={quickCost}
                   onChange={(e) => setQuickCost(e.target.value)}
-                  className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl"
+                  className="w-full h-9 px-3 font-mono border border-slate-200 rounded-xl disabled:bg-slate-50 disabled:text-slate-400"
                 />
               </div>
               <div>
