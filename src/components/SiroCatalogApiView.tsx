@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, AlertTriangle, Copy, Play, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Copy, Play, Radio, RefreshCw, ShieldCheck, Ticket } from 'lucide-react';
 import { siroApiFetch } from '../lib/siroApi';
 import { useSiroRealtime } from '../hooks/useSiroRealtime';
 
@@ -8,9 +8,11 @@ const CATALOG_ENDPOINTS = [
   { method: 'GET', path: '/api/catalog/v1/collections', desc: 'Colecciones activas ordenadas con sus productos.' },
   { method: 'GET', path: '/api/catalog/v1/categories', desc: 'Categorías comerciales activas.' },
   { method: 'GET', path: '/api/catalog/v1/attributes', desc: 'Definición de atributos dinámicos del catálogo.' },
-  { method: 'POST', path: '/api/catalog/v1/club/validate', desc: 'Validar estado de código SIRO CLUB.' },
+  { method: 'POST', path: '/api/catalog/v1/club/validate', desc: 'Validar estado, premio y vigencia de código o cupón SIRO CLUB.' },
   { method: 'POST', path: '/api/catalog/v1/club/spin', desc: 'Ejecutar giro atómico de ruleta en servidor.' },
   { method: 'POST', path: '/api/catalog/v1/club/redeem', desc: 'Canjear premio de código SIRO CLUB.' },
+  { method: 'POST', path: '/api/catalog/v1/orders/preview', desc: 'Cotizar pedido web aplicando stock y cupón/código SIRO CLUB.' },
+  { method: 'POST', path: '/api/catalog/v1/orders', desc: 'Registrar pedido web descontando inventario y canjeando cupón.' },
 ];
 
 interface ViewSyncItem {
@@ -34,12 +36,35 @@ interface SyncRefreshReport {
   checkedAt: string;
 }
 
-export default function SiroCatalogApiView() {
+interface ClubValidateResult {
+  valid: boolean;
+  reason?: string;
+  error?: string;
+  status?: string;
+  code?: {
+    code: string;
+    status: string;
+    prizeName?: string;
+    prizeType?: string;
+    discountPercent?: number;
+    expiresAt?: string;
+  } | null;
+}
+
+interface SiroCatalogApiViewProps {
+  embedded?: boolean;
+}
+
+export default function SiroCatalogApiView({ embedded = false }: SiroCatalogApiViewProps) {
   const { status: wsStatus, lastEvent } = useSiroRealtime('*');
   const [selectedPath, setSelectedPath] = useState('/api/catalog/v1/products');
   const [selectedMethod, setSelectedMethod] = useState<'GET' | 'POST'>('GET');
   const [apiKey, setApiKey] = useState('');
   const [clubCodeInput, setClubCodeInput] = useState('');
+  const [quickCoupon, setQuickCoupon] = useState('');
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [couponResult, setCouponResult] = useState<ClubValidateResult | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
   const [responseJson, setResponseJson] = useState<string>('');
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -60,6 +85,33 @@ export default function SiroCatalogApiView() {
       setSyncError(e?.message || 'No se pudo limpiar la caché ni verificar las vistas.');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleValidateCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = quickCoupon.trim().toUpperCase();
+    if (!cleaned) {
+      setCouponError('Ingresa un código o cupón SIRO CLUB para validar.');
+      setCouponResult(null);
+      return;
+    }
+    setValidatingCoupon(true);
+    setCouponError(null);
+    setCouponResult(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (apiKey.trim()) headers['X-API-Key'] = apiKey.trim();
+      const res = await siroApiFetch<ClubValidateResult>('/api/catalog/v1/club/validate', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ code: cleaned }),
+      });
+      setCouponResult(res);
+    } catch (err: any) {
+      setCouponError(err?.message || 'No se pudo validar el código.');
+    } finally {
+      setValidatingCoupon(false);
     }
   };
 
@@ -97,8 +149,8 @@ export default function SiroCatalogApiView() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+      <div className={`bg-white border border-slate-200 ${embedded ? 'rounded-xl p-4' : 'rounded-2xl p-5'} flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4`}>
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <span>API REST v1</span>
@@ -110,11 +162,17 @@ export default function SiroCatalogApiView() {
               <span>WS: {wsStatus}</span>
             </span>
           </div>
-          <h1 className="text-xl font-bold text-slate-950 tracking-tight mt-0.5">
-            Integración Catálogo Digital SIRO
-          </h1>
+          {embedded ? (
+            <h2 className="text-base font-bold text-slate-950 tracking-tight mt-0.5">
+              Conexión con Página Web, Vistas Públicas y Validación de Cupones
+            </h2>
+          ) : (
+            <h1 className="text-xl font-bold text-slate-950 tracking-tight mt-0.5">
+              Integración Catálogo Digital SIRO
+            </h1>
+          )}
           <p className="text-xs text-slate-500 mt-0.5">
-            Endpoints públicos versionados (sin caché CDN/navegador) para conectar tiendas web externas sin exponer costos internos.
+            Todo producto creado en Inventario se expone aquí sin caché CDN/navegador, junto con la validación oficial de códigos y cupones SIRO CLUB.
           </p>
         </div>
 
@@ -134,6 +192,67 @@ export default function SiroCatalogApiView() {
             <span>Opcional: define <code className="font-mono font-semibold">SIRO_CATALOG_API_KEY</code> en el servidor</span>
           </div>
         </div>
+      </div>
+
+      {/* Validador rápido de códigos / cupones SIRO CLUB conectado a la web */}
+      <div className={`bg-white border border-slate-200 ${embedded ? 'rounded-xl p-4' : 'rounded-2xl p-5'} space-y-3`}>
+        <div className="flex items-center gap-2">
+          <Ticket size={16} className="text-emerald-600 shrink-0" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-950">Validar código o cupón SIRO CLUB</h3>
+            <p className="text-xs text-slate-500">
+              Verifica en vivo si un código es válido, su premio o descuento y si puede aplicarse en un pedido web.
+            </p>
+          </div>
+        </div>
+        <form onSubmit={(e) => void handleValidateCoupon(e)} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={quickCoupon}
+            onChange={(e) => setQuickCoupon(e.target.value.toUpperCase())}
+            placeholder="Ej. SIRO-ABCD-1234"
+            className="flex-1 h-9 px-3 border border-slate-200 rounded-xl text-xs font-mono"
+          />
+          <button
+            type="submit"
+            disabled={validatingCoupon}
+            className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            {validatingCoupon ? 'Validando...' : 'Validar código'}
+          </button>
+        </form>
+        {couponError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-3.5 py-2.5 text-xs">
+            {couponError}
+          </div>
+        )}
+        {couponResult && (
+          <div
+            className={`rounded-xl border px-3.5 py-3 text-xs space-y-1 ${
+              couponResult.valid
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="font-bold">
+              {couponResult.valid ? 'Código válido' : 'Código no válido / no disponible'}
+              {couponResult.status ? ` · Estado: ${couponResult.status}` : ''}
+            </div>
+            {couponResult.reason && !couponResult.valid && <div>{couponResult.reason}</div>}
+            {couponResult.code && (
+              <div className="font-mono text-[11px] flex flex-wrap gap-x-4 gap-y-1 pt-0.5">
+                <span>Código: {couponResult.code.code}</span>
+                {couponResult.code.prizeName && <span>Premio: {couponResult.code.prizeName}</span>}
+                {typeof couponResult.code.discountPercent === 'number' && couponResult.code.discountPercent > 0 && (
+                  <span>Descuento: {couponResult.code.discountPercent}%</span>
+                )}
+                {couponResult.code.expiresAt && (
+                  <span>Vence: {couponResult.code.expiresAt.slice(0, 10)}</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {syncError && (

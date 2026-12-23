@@ -173,8 +173,8 @@ const ALL_MODULES: ModuleItem[] = [
     shortLabel: 'Inventario',
     icon: Package,
     category: 'Operaciones',
-    description: 'Módulo único: perfumes, ficha olfativa, fotos, colecciones, publicación web, stock, ajustes y kardex',
-    keywords: ['producto', 'perfume', 'ficha', 'olfativa', 'acordes', 'imagen', 'catalogo', 'publicado', 'borrador', 'stock', 'almacen', 'kardex', 'ajuste', 'codigo barras', 'articulo']
+    description: 'Módulo único: perfumes, ficha olfativa, fotos, publicación web, stock, kardex, conexión con la página web y validación de cupones/códigos',
+    keywords: ['producto', 'perfume', 'ficha', 'olfativa', 'acordes', 'imagen', 'catalogo', 'publicado', 'borrador', 'stock', 'almacen', 'kardex', 'ajuste', 'cupon', 'codigo', 'siro club', 'pagina web', 'articulo']
   },
   {
     id: 'caja',

@@ -37,7 +37,8 @@ import {
   RefreshCw,
   Tag,
   Scale,
-  Wrench
+  Wrench,
+  Globe
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Product, ProductTaxType, Subcategory, InventoryMovement, InventoryAdjustment, Bodega, UnitOfMeasure, ProductBrand, Purchase, Invoice, CreditDebitNote } from '../types';
@@ -58,6 +59,7 @@ import { useUserPermissions } from '../hooks/useUserPermissions';
 import ConfirmDialog from './ConfirmDialog';
 import SiroInventorySpaceManager from './SiroInventorySpaceManager';
 import SiroProductsView from './SiroProductsView';
+import SiroCatalogApiView from './SiroCatalogApiView';
 
 const DEFAULT_UNITS: UnitOfMeasure[] = [
   { id: 'unit-und', code: 'UND', name: 'Unidad', abbreviation: 'und' },
@@ -155,7 +157,7 @@ interface InventoryViewProps {
   onProductDeleted?: (productId: string) => void;
 }
 
-type MainTabType = 'productos' | 'parametros' | 'utilidades';
+type MainTabType = 'productos' | 'parametros' | 'utilidades' | 'conexion_web';
 type ParamSubTab = 'unidades' | 'categorias' | 'bodegas' | 'marcas';
 type UtilSubTab = 'movimientos' | 'kardex' | 'ajustes' | 'utilidades';
 
@@ -2480,6 +2482,20 @@ export default function InventoryView({
               <Wrench size={14} />
               <span>Utilidades</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveMainTab('conexion_web')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                activeMainTab === 'conexion_web'
+                  ? 'bg-emerald-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
+              title="Sincronización con la página web, vistas Supabase y validación de códigos/cupones"
+            >
+              <Globe size={14} />
+              <span>Web y Cupones</span>
+            </button>
           </div>
 
           {/* Botón Primario */}
@@ -2732,6 +2748,13 @@ export default function InventoryView({
             }
           />
         </div>
+      )}
+
+      {/* =========================================================================
+          CONEXIÓN WEB, VISTAS PÚBLICAS Y VALIDACIÓN DE CÓDIGOS / CUPONES
+          ========================================================================= */}
+      {activeMainTab === 'conexion_web' && (
+        <SiroCatalogApiView embedded />
       )}
 
       {/* =========================================================================
