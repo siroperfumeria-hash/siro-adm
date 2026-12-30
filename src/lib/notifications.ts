@@ -5,9 +5,10 @@ import { hoyLocal } from '../utils/dateUtils';
 import { formatMoney, formatQty } from '../utils/formatters';
 import { isCreditPurchase } from '../utils/supplierCreditValidation';
 
-export type NotificationCategory = 'facturas' | 'stock' | 'sistema';
+export type NotificationCategory = 'pedidos' | 'facturas' | 'stock' | 'sistema';
 export type NotificationSeverity = 'critical' | 'warning' | 'info';
 export type NotificationKind =
+  | 'solicitud_compra_web'
   | 'venta_vencida'
   | 'venta_por_vencer'
   | 'compra_vencida'
@@ -60,11 +61,26 @@ function formatDueText(diffDays: number): string {
   return `Vence en ${diffDays} ${diffDays === 1 ? 'día' : 'días'}`;
 }
 
+export interface WebOrderNotificationInput {
+  id: string;
+  orderNumber: string;
+  channel: 'whatsapp' | 'web';
+  status: 'pendiente' | 'confirmado' | 'cancelado';
+  customerName: string;
+  customerPhone?: string;
+  items?: Array<{ name?: string; quantity?: number }>;
+  total: number;
+  createdAt: string;
+  promoCode?: string;
+  maskedCode?: string;
+}
+
 export interface BuildNotificationsInput {
   invoices: Invoice[];
   purchases: Purchase[];
   products: Product[];
   purchaseOrders?: PurchaseOrder[];
+  webOrders?: WebOrderNotificationInput[];
   allowedTabs?: Set<TabType>;
   todayYmd?: string;
 }
@@ -74,12 +90,56 @@ export function buildSystemNotifications({
   purchases,
   products,
   purchaseOrders = [],
+  webOrders = [],
   allowedTabs,
   todayYmd = hoyLocal(),
 }: BuildNotificationsInput): SystemNotification[] {
   const notifications: SystemNotification[] = [];
   const canAccess = (tab: TabType): boolean => !allowedTabs || allowedTabs.has(tab);
   const todayMs = parseYmdToUtcMs(todayYmd) ?? Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+
+  // 0. Solicitudes de compra / intentos de venta por WhatsApp y Web pendientes
+  const canSeeWebOrders = canAccess('inventario') || canAccess('ventas') || canAccess('dashboard');
+  if (canSeeWebOrders && Array.isArray(webOrders) && webOrders.length > 0) {
+    const pendingOrders = webOrders
+      .filter((o) => o && o.status === 'pendiente')
+      .slice()
+      .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+
+    pendingOrders.forEach((order, idx) => {
+      const itemsList = Array.isArray(order.items) ? order.items : [];
+      const firstSummary = itemsList
+        .slice(0, 2)
+        .map((it) => `${Number(it.quantity || 1)}× ${it.name || 'Perfume'}`)
+        .join(', ');
+      const extraCount = itemsList.length > 2 ? ` +${itemsList.length - 2}` : '';
+      const createdDate = new Date(order.createdAt);
+      const timeLabel = !Number.isNaN(createdDate.getTime())
+        ? createdDate.toLocaleString([], {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+      const channelLabel = order.channel === 'whatsapp' ? 'WhatsApp' : 'Web';
+      const couponNote = order.promoCode ? ` · Cupón ${order.maskedCode || order.promoCode}` : '';
+
+      notifications.push({
+        id: `web_order:${order.id}`,
+        category: 'pedidos',
+        kind: 'solicitud_compra_web',
+        severity: 'warning',
+        title: `Solicitud de compra ${channelLabel} · ${order.orderNumber}`,
+        subtitle: `${order.customerName || 'Cliente'}${order.customerPhone ? ` (${order.customerPhone})` : ''}${firstSummary ? ` · ${firstSummary}${extraCount}` : ''}`,
+        detail: `Intento de venta pendiente de confirmar${couponNote}${timeLabel ? ` · ${timeLabel}` : ''}`,
+        metric: `$${formatMoney(Number(order.total || 0))}`,
+        targetTab: 'inventario',
+        targetLabel: 'Ver pedidos',
+        sortWeight: -50 + idx,
+      });
+    });
+  }
 
   // 1. Vencimientos de Facturas de Venta (Cuentas por Cobrar)
   const canSeeCxC = canAccess('cuentas_por_cobrar') || canAccess('cobrar') || canAccess('ventas');

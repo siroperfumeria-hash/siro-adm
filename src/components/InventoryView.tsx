@@ -182,7 +182,26 @@ export default function InventoryView({
   const canImportar = can('inventario.importar');
 
   // Navigation Main Tabs & Grouped SubTabs
-  const [activeMainTab, setActiveMainTab] = useState<MainTabType>('productos');
+  const [activeMainTab, setActiveMainTab] = useState<MainTabType>(() => {
+    try {
+      const requested = sessionStorage.getItem('siro_open_inventory_subtab');
+      if (requested === 'conexion_web') {
+        sessionStorage.removeItem('siro_open_inventory_subtab');
+        return 'conexion_web';
+      }
+    } catch {}
+    return 'productos';
+  });
+  useEffect(() => {
+    const handleOpenWebOrders = () => {
+      try {
+        sessionStorage.removeItem('siro_open_inventory_subtab');
+      } catch {}
+      setActiveMainTab('conexion_web');
+    };
+    window.addEventListener('siro:open-web-orders', handleOpenWebOrders);
+    return () => window.removeEventListener('siro:open-web-orders', handleOpenWebOrders);
+  }, []);
   const [paramSubTab, setParamSubTab] = useState<ParamSubTab>('unidades');
   const [utilSubTab, setUtilSubTab] = useState<UtilSubTab>('movimientos');
   const [createProductTrigger, setCreateProductTrigger] = useState(0);

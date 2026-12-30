@@ -45,9 +45,12 @@ import type { Invoice, Purchase, Product, PurchaseOrder } from '../types';
 import {
   buildSystemNotifications,
   type NotificationCategory,
-  type SystemNotification
+  type SystemNotification,
+  type WebOrderNotificationInput
 } from '../lib/notifications';
 import { useFcmNotifications } from '../hooks/useFcmNotifications';
+import { useSiroRealtime } from '../hooks/useSiroRealtime';
+import { siroApiFetch } from '../lib/siroApi';
 import PWAInstallButton from './PWAInstallButton';
 
 export type TabType = 
@@ -346,6 +349,98 @@ export default function TopCorporateBar({
   const readStorageKey = `erp_read_notifications_${currentUserId || 'default'}`;
 
   const fcm = useFcmNotifications(currentUserId);
+  const { lastEvent: siroLastEvent } = useSiroRealtime(['siro_club']);
+  const [webOrders, setWebOrders] = useState<WebOrderNotificationInput[]>([]);
+  const [orderToast, setOrderToast] = useState<{ id: string; text: string; detail: string } | null>(null);
+  const seenOrderEventRef = useRef<string>('');
+
+  const openWebOrdersPanel = () => {
+    try {
+      sessionStorage.setItem('siro_open_inventory_subtab', 'conexion_web');
+    } catch {}
+    setActiveTab('inventario');
+    window.dispatchEvent(new CustomEvent('siro:open-web-orders'));
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchWebOrders = async () => {
+      try {
+        const res = await siroApiFetch<{ orders?: WebOrderNotificationInput[] }>(
+          '/api/siro/web-orders?limit=100'
+        );
+        if (!cancelled && Array.isArray(res?.orders)) {
+          setWebOrders(res.orders);
+        }
+      } catch {
+        // Silent when offline or user lacks permission
+      }
+    };
+    void fetchWebOrders();
+    const timer = window.setInterval(() => {
+      void fetchWebOrders();
+    }, 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [currentUserId]);
+
+  useEffect(() => {
+    if (!isNotificationsOpen) return;
+    let cancelled = false;
+    void siroApiFetch<{ orders?: WebOrderNotificationInput[] }>('/api/siro/web-orders?limit=100')
+      .then((res) => {
+        if (!cancelled && Array.isArray(res?.orders)) {
+          setWebOrders(res.orders);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isNotificationsOpen]);
+
+  useEffect(() => {
+    if (!siroLastEvent) return;
+    const action = siroLastEvent.action;
+    if (
+      action !== 'web_order_created' &&
+      action !== 'web_order_confirmed' &&
+      action !== 'web_order_cancelled'
+    ) {
+      return;
+    }
+    const eventKey = `${siroLastEvent.ts || ''}|${siroLastEvent.action}|${siroLastEvent.id || ''}`;
+    if (seenOrderEventRef.current === eventKey) return;
+    seenOrderEventRef.current = eventKey;
+
+    void siroApiFetch<{ orders?: WebOrderNotificationInput[] }>('/api/siro/web-orders?limit=100')
+      .then((res) => {
+        if (Array.isArray(res?.orders)) {
+          setWebOrders(res.orders);
+          if (action === 'web_order_created') {
+            const matched = res.orders.find((o) => o.id === siroLastEvent.id);
+            setOrderToast({
+              id: eventKey,
+              text: 'Nueva solicitud de compra registrada',
+              detail: matched
+                ? `${matched.channel === 'whatsapp' ? 'WhatsApp' : 'Web'} · ${matched.customerName} · $${Number(matched.total || 0).toFixed(2)}`
+                : `Revisa Pedidos Web y Cupones (${siroLastEvent.summary || 'nuevo intento de venta'})`,
+            });
+          }
+        }
+      })
+      .catch(() => {});
+  }, [siroLastEvent]);
+
+  useEffect(() => {
+    if (!orderToast) return;
+    const t = window.setTimeout(() => {
+      setOrderToast((prev) => (prev?.id === orderToast.id ? null : prev));
+    }, 9000);
+    return () => window.clearTimeout(t);
+  }, [orderToast]);
 
   const [readIds, setReadIds] = useState<string[]>(() => {
     try {
@@ -420,9 +515,10 @@ export default function TopCorporateBar({
         purchases,
         products,
         purchaseOrders,
+        webOrders,
         allowedTabs
       }),
-    [invoices, purchases, products, purchaseOrders, allowedTabs]
+    [invoices, purchases, products, purchaseOrders, webOrders, allowedTabs]
   );
 
   const readSet = useMemo(() => new Set(readIds), [readIds]);
@@ -435,6 +531,7 @@ export default function TopCorporateBar({
   const categoryCounts = useMemo(() => {
     return {
       todas: notifications.length,
+      pedidos: notifications.filter(n => n.category === 'pedidos').length,
       facturas: notifications.filter(n => n.category === 'facturas').length,
       stock: notifications.filter(n => n.category === 'stock').length,
       sistema: notifications.filter(n => n.category === 'sistema').length
@@ -460,6 +557,10 @@ export default function TopCorporateBar({
       persistReadIds([...readIds, notif.id]);
     }
     setIsNotificationsOpen(false);
+    if (notif.kind === 'solicitud_compra_web') {
+      openWebOrdersPanel();
+      return;
+    }
     setActiveTab(notif.targetTab);
   };
 
@@ -695,7 +796,7 @@ export default function TopCorporateBar({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                  Vencimientos de facturas, stock mínimo y alertas operativas
+                  Solicitudes WhatsApp/Web, vencimientos, stock mínimo y alertas
                 </p>
               </div>
 
@@ -845,6 +946,7 @@ export default function TopCorporateBar({
               {(
                 [
                   { id: 'todas', label: 'Todas', count: categoryCounts.todas },
+                  { id: 'pedidos', label: 'Pedidos', count: categoryCounts.pedidos },
                   { id: 'facturas', label: 'Facturas', count: categoryCounts.facturas },
                   { id: 'stock', label: 'Stock', count: categoryCounts.stock },
                   { id: 'sistema', label: 'Operación', count: categoryCounts.sistema }
@@ -885,35 +987,41 @@ export default function TopCorporateBar({
                 filteredNotifications.map(notif => {
                   const isRead = readSet.has(notif.id);
                   const SeverityIcon =
-                    notif.category === 'stock'
-                      ? PackageX
-                      : notif.severity === 'critical'
-                        ? AlertCircle
-                        : notif.category === 'facturas'
-                          ? FileWarning
-                          : notif.severity === 'warning'
-                            ? AlertTriangle
-                            : Info;
+                    notif.category === 'pedidos'
+                      ? ShoppingBag
+                      : notif.category === 'stock'
+                        ? PackageX
+                        : notif.severity === 'critical'
+                          ? AlertCircle
+                          : notif.category === 'facturas'
+                            ? FileWarning
+                            : notif.severity === 'warning'
+                              ? AlertTriangle
+                              : Info;
 
                   const iconColorClass =
-                    notif.severity === 'critical'
-                      ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                      : notif.severity === 'warning'
-                        ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                        : 'bg-sky-500/15 text-sky-400 border-sky-500/30';
+                    notif.category === 'pedidos'
+                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      : notif.severity === 'critical'
+                        ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                        : notif.severity === 'warning'
+                          ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                          : 'bg-sky-500/15 text-sky-400 border-sky-500/30';
 
                   const statusLabel =
-                    notif.kind === 'venta_vencida' || notif.kind === 'compra_vencida'
-                      ? 'Vencida'
-                      : notif.kind === 'venta_por_vencer' || notif.kind === 'compra_por_vencer'
-                        ? 'Por vencer'
-                        : notif.kind === 'stock_agotado'
-                          ? 'Agotado'
-                          : notif.kind === 'stock_minimo'
-                            ? 'Stock mínimo'
-                            : notif.severity === 'critical'
-                              ? 'Urgente'
-                              : 'Aviso';
+                    notif.kind === 'solicitud_compra_web'
+                      ? 'Solicitud'
+                      : notif.kind === 'venta_vencida' || notif.kind === 'compra_vencida'
+                        ? 'Vencida'
+                        : notif.kind === 'venta_por_vencer' || notif.kind === 'compra_por_vencer'
+                          ? 'Por vencer'
+                          : notif.kind === 'stock_agotado'
+                            ? 'Agotado'
+                            : notif.kind === 'stock_minimo'
+                              ? 'Stock mínimo'
+                              : notif.severity === 'critical'
+                                ? 'Urgente'
+                                : 'Aviso';
 
                   const statusTextClass =
                     notif.severity === 'critical'
@@ -1014,6 +1122,42 @@ export default function TopCorporateBar({
             onClick={fcm.dismissForegroundPush}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
             aria-label="Cerrar aviso push"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+      {/* Toast en vivo cuando entra una nueva solicitud de compra por WhatsApp / Web */}
+      {orderToast && (
+        <div
+          role="status"
+          className="fixed bottom-20 md:bottom-5 left-3 right-3 sm:left-auto sm:right-4 z-50 sm:w-[360px] bg-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+            <ShoppingBag size={15} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-bold text-white truncate">{orderToast.text}</p>
+            <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2">{orderToast.detail}</p>
+            <div className="flex items-center gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderToast(null);
+                  openWebOrdersPanel();
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+              >
+                <span>Revisar pedido</span>
+                <ChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOrderToast(null)}
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+            aria-label="Cerrar aviso de pedido"
           >
             <X size={13} />
           </button>

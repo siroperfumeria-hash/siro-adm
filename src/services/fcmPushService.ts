@@ -623,3 +623,60 @@ export async function sendTestPushToUser(
     ...(result.errorReason ? { errorReason: result.errorReason } : {}),
   };
 }
+
+export async function sendWebOrderPushAlert(
+  store: PushStoreAdapter,
+  order: {
+    id: string;
+    orderNumber: string;
+    channel: 'whatsapp' | 'web';
+    customerName: string;
+    total: number;
+    items?: Array<{ name?: string; quantity?: number }>;
+  }
+): Promise<{ sent: number; failed: number; pruned: number }> {
+  if (!isFirebaseAdminConfigured || !adminMessaging) {
+    return { sent: 0, failed: 0, pruned: 0 };
+  }
+  const tokensRaw = (await store.getCollection(FCM_TOKENS_COLLECTION)) as FcmTokenRecord[];
+  const activeTokens = tokensRaw.filter(
+    (t) =>
+      t &&
+      t.enabled !== false &&
+      typeof t.token === 'string' &&
+      t.token.trim().length > 0 &&
+      (String(t.role || '').toUpperCase() === 'ADMINISTRADOR' ||
+        String(t.username || '').toLowerCase() === 'admin' ||
+        !t.role)
+  );
+  if (activeTokens.length === 0) {
+    return { sent: 0, failed: 0, pruned: 0 };
+  }
+
+  const itemsList = Array.isArray(order.items) ? order.items : [];
+  const itemsText = itemsList
+    .slice(0, 2)
+    .map((it) => `${Number(it.quantity || 1)}× ${it.name || 'Perfume'}`)
+    .join(', ');
+  const extra = itemsList.length > 2 ? ` +${itemsList.length - 2}` : '';
+  const channelLabel = order.channel === 'whatsapp' ? 'WhatsApp' : 'Web';
+
+  const payload: Record<string, string> = {
+    title: sanitizePlainText(`Nueva solicitud de compra (${channelLabel})`).slice(0, 120),
+    body: sanitizePlainText(
+      `${order.customerName} · ${itemsText}${extra} · Total $${Number(order.total || 0).toFixed(2)} (pendiente de confirmar)`
+    ).slice(0, 240),
+    alertId: `web_order_${order.id}`,
+    category: 'pedidos',
+    kind: 'solicitud_compra_web',
+    severity: 'warning',
+    targetTab: 'inventario',
+    url: '/?tab=inventario',
+    tag: `siro-order-${order.orderNumber}`,
+    icon: '/pwa-192x192.png',
+  };
+
+  const res = await sendMulticastDataMessage(store, activeTokens, payload);
+  return { sent: res.sent, failed: res.failed, pruned: res.pruned };
+}
+

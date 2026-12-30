@@ -47,6 +47,7 @@ import {
   listWebOrders,
   previewWebOrder,
 } from '../services/siroOrderService';
+import { sendWebOrderPushAlert } from '../services/fcmPushService';
 import type {
   Bodega,
   Invoice,
@@ -4047,6 +4048,14 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         ipAddress: req.ip,
       });
       emitRealtime('siro_club', 'web_order_created', order.id, 'CATALOGO_WEB', order.orderNumber);
+      void sendWebOrderPushAlert(
+        {
+          getCollection: deps.getCollectionData,
+          setDoc: deps.setDocResilient,
+          deleteDoc: deps.deleteDocResilient,
+        },
+        order
+      ).catch(() => {});
       res.status(201).json({
         ok: true,
         orderId: order.id,
