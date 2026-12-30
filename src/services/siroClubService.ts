@@ -49,6 +49,51 @@ export function isValidSiroCodeFormat(code: string): boolean {
   return /^SIRO-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
 }
 
+export const MASTER_DEV_MASKED_CODE = 'SIRO-****-DEV';
+
+export function getMasterDevDiscountPercent(): number {
+  const raw = Number(process.env.SIRO_CLUB_MASTER_DISCOUNT_PERCENT);
+  if (!Number.isFinite(raw)) return 10;
+  return Math.max(0, Math.min(100, raw));
+}
+
+export function isMasterDevCode(rawCode: string): boolean {
+  const configured = normalizeSiroCode(process.env.SIRO_CLUB_MASTER_CODE || '');
+  if (!configured || configured.length < 8) return false;
+  const candidate = normalizeSiroCode(rawCode);
+  if (!candidate || candidate.length < 8) return false;
+  const expectedDigest = crypto.createHash('sha256').update(configured, 'utf8').digest();
+  const actualDigest = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  return crypto.timingSafeEqual(expectedDigest, actualDigest);
+}
+
+export function buildMasterDevCodeRecord(params?: {
+  status?: SiroClubCodeStatus;
+  prize?: SiroClubPrize | null;
+  discountAmount?: number;
+  orderRef?: string;
+}): SiroClubCode {
+  const nowIso = new Date().toISOString();
+  const discountPercent = params?.prize
+    ? Math.max(0, Math.min(100, Number(params.prize.discountPercent || 0)))
+    : getMasterDevDiscountPercent();
+  return {
+    id: 'master_dev',
+    code: MASTER_DEV_MASKED_CODE,
+    status: params?.status || 'HABILITADO',
+    channel: 'MASTER_DEV',
+    prizeId: params?.prize?.id || 'master_dev_prize',
+    prizeName: params?.prize?.name || `Prueba Maestro (${discountPercent}%)`,
+    prizeType: params?.prize?.prizeType || 'descuento_porcentaje',
+    discountPercent,
+    discountAmount: params?.discountAmount ?? 0,
+    issuedAt: nowIso,
+    orderRef: params?.orderRef,
+    notes: 'Código maestro ilimitado de pruebas (privado del servidor)',
+    history: [],
+  };
+}
+
 export function generateSiroCodeSegment(len = 4): string {
   let out = '';
   for (let i = 0; i < len; i++) {
@@ -842,6 +887,14 @@ export async function validateClubCode(
   effectiveStatus?: SiroClubCodeStatus;
 }> {
   const normalized = normalizeSiroCode(rawCode);
+  if (isMasterDevCode(normalized)) {
+    return {
+      valid: true,
+      reason: 'Código maestro de pruebas activo (uso ilimitado).',
+      code: buildMasterDevCodeRecord({ status: 'HABILITADO' }),
+      effectiveStatus: 'HABILITADO',
+    };
+  }
   if (!isValidSiroCodeFormat(normalized)) {
     return {
       valid: false,
@@ -943,6 +996,40 @@ export async function executeAtomicSpin(
 ): Promise<{ code: SiroClubCode; prize: SiroClubPrize }> {
   return withClubLock(async () => {
     const normalized = normalizeSiroCode(rawCode);
+    if (isMasterDevCode(normalized)) {
+      const pool = store.getPool?.();
+      let prizes: SiroClubPrize[] = [];
+      if (pool) {
+        const prizesRes = await pool.query(
+          `SELECT * FROM public.siro_club_prizes ORDER BY display_order ASC, id ASC`
+        );
+        const nowIso = new Date().toISOString();
+        prizes = (prizesRes.rows || []).map((r: any) => ({
+          id: String(r.source_id || r.id),
+          name: String(r.name),
+          description: r.description || '',
+          prizeType: (r.prize_type || 'descuento_porcentaje') as SiroClubPrizeType,
+          discountPercent: Number(r.discount_percent || 0),
+          imageOrIcon: r.image_or_icon || '',
+          probability: Number(r.probability || 0),
+          availableQty: Number(r.available_qty || 0),
+          claimedQty: Number(r.claimed_qty || 0),
+          status: (r.status || 'ACTIVO') as 'ACTIVO' | 'INACTIVO',
+          startsAt: r.starts_at ? new Date(r.starts_at).toISOString() : undefined,
+          endsAt: r.ends_at ? new Date(r.ends_at).toISOString() : undefined,
+          displayOrder: Number(r.display_order || 0),
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso,
+          updatedAt: nowIso,
+        }));
+      } else {
+        prizes = (await store.getCollection('siro_club_prizes')) as SiroClubPrize[];
+      }
+      const winner = drawWeightedPrize(prizes);
+      return {
+        code: buildMasterDevCodeRecord({ status: 'RECLAMADO', prize: winner }),
+        prize: winner,
+      };
+    }
     if (!isValidSiroCodeFormat(normalized)) {
       throw new Error('Formato de código inválido. Use SIRO-XXXX-XXXX.');
     }
@@ -1165,6 +1252,21 @@ export async function executeAtomicRedeem(
 ): Promise<{ code: SiroClubCode; discountAmount: number }> {
   return withClubLock(async () => {
     const normalized = normalizeSiroCode(params.code);
+    if (isMasterDevCode(normalized)) {
+      const discountPct = getMasterDevDiscountPercent();
+      const computedDiscount =
+        params.saleSubtotal && discountPct > 0
+          ? Number(((params.saleSubtotal * discountPct) / 100).toFixed(2))
+          : 0;
+      return {
+        code: buildMasterDevCodeRecord({
+          status: 'UTILIZADO',
+          discountAmount: computedDiscount,
+          orderRef: params.orderRef,
+        }),
+        discountAmount: computedDiscount,
+      };
+    }
     if (!isValidSiroCodeFormat(normalized)) {
       throw new Error('Formato de código inválido. Use SIRO-XXXX-XXXX.');
     }

@@ -3092,7 +3092,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           ipAddress: req.ip,
           actor: req.user?.email || 'ADMIN',
         });
-        emitRealtime('siro_club', 'spun', result.code.id, req.user?.email, result.code.code);
+        if (result.code.id !== 'master_dev') {
+          emitRealtime('siro_club', 'spun', result.code.id, req.user?.email, result.code.code);
+        }
         res.json(result);
       } catch (e: any) {
         res.status(400).json({ error: e?.message || 'No se pudo girar la ruleta con este código' });
@@ -3113,7 +3115,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
           actor: req.user?.email || 'ADMIN',
           ipAddress: req.ip,
         });
-        emitRealtime('siro_club', 'redeemed', result.code.id, req.user?.email, result.code.code);
+        if (result.code.id !== 'master_dev') {
+          emitRealtime('siro_club', 'redeemed', result.code.id, req.user?.email, result.code.code);
+        }
         res.json(result);
       } catch (e: any) {
         res.status(400).json({ error: e?.message || 'No se pudo canjear el código' });
@@ -3929,7 +3933,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         actor: 'CATALOGO_DIGITAL',
       });
       const segmentosDisponibles = await loadClubWheelSegments();
-      emitRealtime('siro_club', 'spun', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      if (result.code.id !== 'master_dev') {
+        emitRealtime('siro_club', 'spun', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      }
       res.json({
         ok: true,
         code: result.code.code,
@@ -3966,7 +3972,9 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         actor: 'CATALOGO_DIGITAL',
         ipAddress: req.ip,
       });
-      emitRealtime('siro_club', 'redeemed', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      if (result.code.id !== 'master_dev') {
+        emitRealtime('siro_club', 'redeemed', result.code.id, 'CATALOGO_DIGITAL', result.code.code);
+      }
       res.json({
         ok: true,
         code: result.code.code,

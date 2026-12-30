@@ -2,9 +2,13 @@ import type { Pool } from 'pg';
 import type { Product, SiroClubCode, SiroClubPrizeType } from '../types';
 import { sanitizePlainText } from '../utils/sanitizeExport';
 import {
+  buildMasterDevCodeRecord,
   computeEffectiveCodeStatus,
   generateSiroCodeSegment,
+  getMasterDevDiscountPercent,
+  isMasterDevCode,
   isValidSiroCodeFormat,
+  MASTER_DEV_MASKED_CODE,
   normalizeSiroCode,
   type SiroClubStoreAdapter,
 } from './siroClubService';
@@ -372,6 +376,26 @@ export async function previewWebOrder(
   }
 
   const normalizedCode = normalizeSiroCode(rawPromo);
+  if (isMasterDevCode(normalizedCode)) {
+    const discountPercent = getMasterDevDiscountPercent();
+    const discountAmount = discountPercent > 0 ? roundMoney((subtotal * discountPercent) / 100) : 0;
+    const total = roundMoney(Math.max(0, subtotal - discountAmount) + baseShipping);
+    const masterCard = buildMasterDevCodeRecord({ status: 'RECLAMADO', discountAmount });
+    return {
+      ok: true,
+      valido: true,
+      porcentajeDescuento: discountPercent,
+      montoDescuentoEstimado: discountAmount,
+      diasRestantes: null,
+      subtotal,
+      shipping: baseShipping,
+      total,
+      premioLabel: masterCard.prizeName || null,
+      maskedCode: MASTER_DEV_MASKED_CODE,
+      tarjeta: buildOrderCardCompat(masterCard, 'RECLAMADO'),
+      items: checkedItems,
+    };
+  }
   const codes = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
   const found = codes.find((c) => normalizeSiroCode(c.code) === normalizedCode) || null;
   const check = validatePromoCodeForCheckout(found, normalizedCode, subtotal, baseShipping);
@@ -496,39 +520,54 @@ export async function createAtomicWebOrder(
         let maskedCodeVal: string | undefined;
         let tarjeta: ReturnType<typeof buildOrderCardCompat> | undefined;
 
+        let persistedPromoCode: string | null = normalizedPromo || null;
+
         if (normalizedPromo) {
-          if (!isValidSiroCodeFormat(normalizedPromo)) {
-            throw new Error('Formato de código inválido. Debe ser SIRO-XXXX-XXXX.');
-          }
-          const codeRes = await client.query(
-            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 LIMIT 1`,
-            [normalizedPromo]
-          );
-          if (!codeRes.rows || codeRes.rows.length === 0) {
-            throw new Error('Código SIRO CLUB no encontrado.');
-          }
-          const codeRow = codeRes.rows[0];
-          const mappedCode = mapPgClubCode(codeRow);
-          const check = validatePromoCodeForCheckout(mappedCode, normalizedPromo, subtotal, baseShipping);
-          if (!check.ok) {
-            if (check.status === 'VENCIDO' && codeRow.status !== 'VENCIDO') {
-              await client.query(`UPDATE public.siro_club_codes SET status = 'VENCIDO' WHERE id = $1`, [
-                codeRow.id,
-              ]);
-              await client.query('COMMIT');
+          if (isMasterDevCode(normalizedPromo)) {
+            discountPercent = getMasterDevDiscountPercent();
+            discountAmount = discountPercent > 0 ? roundMoney((subtotal * discountPercent) / 100) : 0;
+            shipping = baseShipping;
+            total = roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
+            const masterCard = buildMasterDevCodeRecord({ status: 'RECLAMADO', discountAmount });
+            prizeId = masterCard.prizeId;
+            prizeName = masterCard.prizeName;
+            maskedCodeVal = MASTER_DEV_MASKED_CODE;
+            persistedPromoCode = null;
+            tarjeta = buildOrderCardCompat(masterCard, 'RECLAMADO');
+          } else {
+            if (!isValidSiroCodeFormat(normalizedPromo)) {
+              throw new Error('Formato de código inválido. Debe ser SIRO-XXXX-XXXX.');
+            }
+            const codeRes = await client.query(
+              `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 LIMIT 1`,
+              [normalizedPromo]
+            );
+            if (!codeRes.rows || codeRes.rows.length === 0) {
+              throw new Error('Código SIRO CLUB no encontrado.');
+            }
+            const codeRow = codeRes.rows[0];
+            const mappedCode = mapPgClubCode(codeRow);
+            const check = validatePromoCodeForCheckout(mappedCode, normalizedPromo, subtotal, baseShipping);
+            if (!check.ok) {
+              if (check.status === 'VENCIDO' && codeRow.status !== 'VENCIDO') {
+                await client.query(`UPDATE public.siro_club_codes SET status = 'VENCIDO' WHERE id = $1`, [
+                  codeRow.id,
+                ]);
+                await client.query('COMMIT');
+                throw new Error(check.error);
+              }
               throw new Error(check.error);
             }
-            throw new Error(check.error);
-          }
 
-          discountPercent = check.discountPercent || 0;
-          discountAmount = check.discountAmount || 0;
-          shipping = check.shipping ?? baseShipping;
-          total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
-          prizeId = mappedCode.prizeId;
-          prizeName = mappedCode.prizeName;
-          maskedCodeVal = check.maskedCode;
-          tarjeta = buildOrderCardCompat(mappedCode, 'RECLAMADO');
+            discountPercent = check.discountPercent || 0;
+            discountAmount = check.discountAmount || 0;
+            shipping = check.shipping ?? baseShipping;
+            total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
+            prizeId = mappedCode.prizeId;
+            prizeName = mappedCode.prizeName;
+            maskedCodeVal = check.maskedCode;
+            tarjeta = buildOrderCardCompat(mappedCode, 'RECLAMADO');
+          }
         }
 
         // 3) Save order strictly as 'pendiente' (stock & coupon are only applied upon manual confirmation)
@@ -548,7 +587,7 @@ export async function createAtomicWebOrder(
             JSON.stringify(resolvedItems),
             subtotal,
             shipping,
-            normalizedPromo || null,
+            persistedPromoCode,
             maskedCodeVal || null,
             prizeId || null,
             prizeName || null,
@@ -572,7 +611,7 @@ export async function createAtomicWebOrder(
           items: resolvedItems,
           subtotal,
           shipping,
-          promoCode: normalizedPromo || undefined,
+          promoCode: persistedPromoCode || undefined,
           maskedCode: maskedCodeVal,
           prizeId,
           prizeName,
@@ -642,23 +681,38 @@ export async function createAtomicWebOrder(
     let maskedCodeVal: string | undefined;
     let tarjeta: ReturnType<typeof buildOrderCardCompat> | undefined;
 
+    let persistedPromoCodeLocal: string | undefined = normalizedPromo || undefined;
+
     if (normalizedPromo) {
-      const foundCode = codes.find((c) => normalizeSiroCode(c.code) === normalizedPromo) || null;
-      const check = validatePromoCodeForCheckout(foundCode, normalizedPromo, subtotal, baseShipping);
-      if (!check.ok) {
-        if (foundCode && check.status === 'VENCIDO' && foundCode.status !== 'VENCIDO') {
-          await store.setDoc('siro_club_codes', foundCode.id, { ...foundCode, status: 'VENCIDO' }, false);
+      if (isMasterDevCode(normalizedPromo)) {
+        discountPercent = getMasterDevDiscountPercent();
+        discountAmount = discountPercent > 0 ? roundMoney((subtotal * discountPercent) / 100) : 0;
+        shipping = baseShipping;
+        total = roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
+        const masterCard = buildMasterDevCodeRecord({ status: 'RECLAMADO', discountAmount });
+        prizeId = masterCard.prizeId;
+        prizeName = masterCard.prizeName;
+        maskedCodeVal = MASTER_DEV_MASKED_CODE;
+        persistedPromoCodeLocal = undefined;
+        tarjeta = buildOrderCardCompat(masterCard, 'RECLAMADO');
+      } else {
+        const foundCode = codes.find((c) => normalizeSiroCode(c.code) === normalizedPromo) || null;
+        const check = validatePromoCodeForCheckout(foundCode, normalizedPromo, subtotal, baseShipping);
+        if (!check.ok) {
+          if (foundCode && check.status === 'VENCIDO' && foundCode.status !== 'VENCIDO') {
+            await store.setDoc('siro_club_codes', foundCode.id, { ...foundCode, status: 'VENCIDO' }, false);
+          }
+          throw new Error(check.error);
         }
-        throw new Error(check.error);
+        discountPercent = check.discountPercent || 0;
+        discountAmount = check.discountAmount || 0;
+        shipping = check.shipping ?? baseShipping;
+        total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
+        prizeId = foundCode!.prizeId;
+        prizeName = foundCode!.prizeName;
+        maskedCodeVal = check.maskedCode;
+        tarjeta = buildOrderCardCompat(foundCode!, 'RECLAMADO');
       }
-      discountPercent = check.discountPercent || 0;
-      discountAmount = check.discountAmount || 0;
-      shipping = check.shipping ?? baseShipping;
-      total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
-      prizeId = foundCode!.prizeId;
-      prizeName = foundCode!.prizeName;
-      maskedCodeVal = check.maskedCode;
-      tarjeta = buildOrderCardCompat(foundCode!, 'RECLAMADO');
     }
 
     const order: SiroWebOrderRecord = {
@@ -672,7 +726,7 @@ export async function createAtomicWebOrder(
       items: resolvedItems,
       subtotal,
       shipping,
-      promoCode: normalizedPromo || undefined,
+      promoCode: persistedPromoCodeLocal,
       maskedCode: maskedCodeVal,
       prizeId,
       prizeName,
