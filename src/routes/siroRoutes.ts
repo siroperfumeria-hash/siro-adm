@@ -41,6 +41,8 @@ import {
   type SiroClubStoreAdapter,
 } from '../services/siroClubService';
 import {
+  cancelWebOrder,
+  confirmWebOrder,
   createAtomicWebOrder,
   listWebOrders,
   previewWebOrder,
@@ -3943,6 +3945,70 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
     }
   );
 
+  router.post(
+    '/siro/web-orders/:id/confirm',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['ventas.crear', 'inventario.ajustar', 'inventario.crear']),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const orderId = String(req.params.id || '').trim();
+        const actor = req.user?.email || 'ADMIN';
+        const order = await confirmWebOrder(storeAdapter, orderId, actor, req.ip);
+        emitRealtime('products', 'updated', order.id, actor, order.orderNumber);
+        emitRealtime('inventory', 'adjusted', order.id, actor, order.orderNumber);
+        emitRealtime('siro_club', 'web_order_confirmed', order.id, actor, order.orderNumber);
+        await deps.recordAudit({
+          usuario: actor,
+          rol: req.user?.role,
+          accion: 'CONFIRMAR_PEDIDO_WEB',
+          modulo: 'INVENTARIO',
+          tabla: 'siro_web_orders',
+          registroId: order.id,
+          detalle: {
+            orderNumber: order.orderNumber,
+            channel: order.channel,
+            customerName: order.customerName,
+            total: order.total,
+            stockUpdates: order.stockUpdates,
+          },
+        });
+        res.json({ ok: true, order });
+      } catch (e: any) {
+        res.status(400).json({ ok: false, error: e?.message || 'No se pudo confirmar el pedido.' });
+      }
+    }
+  );
+
+  router.post(
+    '/siro/web-orders/:id/cancel',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['ventas.crear', 'inventario.ajustar', 'inventario.crear']),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const orderId = String(req.params.id || '').trim();
+        const actor = req.user?.email || 'ADMIN';
+        const order = await cancelWebOrder(storeAdapter, orderId);
+        emitRealtime('siro_club', 'web_order_cancelled', order.id, actor, order.orderNumber);
+        await deps.recordAudit({
+          usuario: actor,
+          rol: req.user?.role,
+          accion: 'CANCELAR_PEDIDO_WEB',
+          modulo: 'INVENTARIO',
+          tabla: 'siro_web_orders',
+          registroId: order.id,
+          detalle: {
+            orderNumber: order.orderNumber,
+            channel: order.channel,
+            customerName: order.customerName,
+          },
+        });
+        res.json({ ok: true, order });
+      } catch (e: any) {
+        res.status(400).json({ ok: false, error: e?.message || 'No se pudo cancelar el pedido.' });
+      }
+    }
+  );
+
   router.post('/catalog/v1/orders/preview', async (req: Request, res: Response) => {
     if (!checkCatalogApiKey(req, res)) return;
     try {
@@ -3985,6 +4051,10 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         ok: true,
         orderId: order.id,
         orderNumber: order.orderNumber,
+        status: order.status,
+        stockDeducted: false,
+        message:
+          'Pedido registrado como pendiente. El stock y el cupón solo se aplicarán al confirmar la venta manualmente.',
         subtotal: order.subtotal,
         shipping: order.shipping,
         discountPercent: order.discountPercent,
@@ -3992,7 +4062,7 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         total: order.total,
         maskedCode: order.maskedCode || null,
         prizeName: order.prizeName || null,
-        stockUpdates: order.stockUpdates,
+        stockUpdates: {},
         ...(order.tarjeta ? { tarjeta: order.tarjeta } : {}),
       });
     } catch (e: any) {

@@ -1,5 +1,16 @@
-import React, { useState } from 'react';
-import { CheckCircle2, AlertTriangle, Copy, Play, Radio, RefreshCw, ShieldCheck, Ticket } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Copy,
+  Play,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  ShoppingBag,
+  Ticket,
+  XCircle,
+} from 'lucide-react';
 import { siroApiFetch } from '../lib/siroApi';
 import { useSiroRealtime } from '../hooks/useSiroRealtime';
 
@@ -12,7 +23,7 @@ const CATALOG_ENDPOINTS = [
   { method: 'POST', path: '/api/catalog/v1/club/spin', desc: 'Ejecutar giro atómico de ruleta en servidor.' },
   { method: 'POST', path: '/api/catalog/v1/club/redeem', desc: 'Canjear premio de código SIRO CLUB.' },
   { method: 'POST', path: '/api/catalog/v1/orders/preview', desc: 'Cotizar pedido web aplicando stock y cupón/código SIRO CLUB.' },
-  { method: 'POST', path: '/api/catalog/v1/orders', desc: 'Registrar pedido web descontando inventario y canjeando cupón.' },
+  { method: 'POST', path: '/api/catalog/v1/orders', desc: 'Registrar pedido web/WhatsApp como pendiente (NO descuenta stock ni cupón hasta confirmar).' },
 ];
 
 interface ViewSyncItem {
@@ -51,6 +62,37 @@ interface ClubValidateResult {
   } | null;
 }
 
+interface WebOrderItem {
+  productId: string;
+  code: string;
+  name: string;
+  brand?: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+interface WebOrder {
+  id: string;
+  orderNumber: string;
+  channel: 'whatsapp' | 'web';
+  status: 'pendiente' | 'confirmado' | 'cancelado';
+  customerName: string;
+  customerPhone?: string;
+  customerNotes?: string;
+  items: WebOrderItem[];
+  subtotal: number;
+  shipping: number;
+  promoCode?: string;
+  maskedCode?: string;
+  prizeName?: string;
+  discountPercent: number;
+  discountAmount: number;
+  total: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface SiroCatalogApiViewProps {
   embedded?: boolean;
 }
@@ -71,7 +113,92 @@ export default function SiroCatalogApiView({ embedded = false }: SiroCatalogApiV
   const [syncReport, setSyncReport] = useState<SyncRefreshReport | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
+  const [orders, setOrders] = useState<WebOrder[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [orderFilter, setOrderFilter] = useState<'pendiente' | 'confirmado' | 'cancelado' | 'todos'>('pendiente');
+  const [orderActionId, setOrderActionId] = useState<string | null>(null);
+  const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
+  const [orderBanner, setOrderBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const loadOrders = useCallback(async () => {
+    setOrdersLoading(true);
+    try {
+      const res = await siroApiFetch<{ orders: WebOrder[] }>('/api/siro/web-orders?limit=150');
+      setOrders(Array.isArray(res?.orders) ? res.orders : []);
+    } catch (e: any) {
+      setOrderBanner({ type: 'error', text: e?.message || 'No se pudieron cargar los pedidos web/WhatsApp.' });
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
+
+  useEffect(() => {
+    if (!lastEvent) return;
+    if (
+      lastEvent.domain === 'siro_club' &&
+      (lastEvent.action === 'web_order_created' ||
+        lastEvent.action === 'web_order_confirmed' ||
+        lastEvent.action === 'web_order_cancelled')
+    ) {
+      void loadOrders();
+    }
+  }, [lastEvent, loadOrders]);
+
+  const handleConfirmOrder = async (order: WebOrder) => {
+    setOrderActionId(order.id);
+    setOrderBanner(null);
+    try {
+      await siroApiFetch(`/api/siro/web-orders/${encodeURIComponent(order.id)}/confirm`, {
+        method: 'POST',
+      });
+      setConfirmingOrderId(null);
+      setOrderBanner({
+        type: 'ok',
+        text: `Venta ${order.orderNumber} confirmada: el stock se descontó correctamente${order.promoCode ? ' y el cupón quedó canjeado' : ''}.`,
+      });
+      await loadOrders();
+    } catch (e: any) {
+      setOrderBanner({
+        type: 'error',
+        text: e?.message || 'No se pudo confirmar la venta.',
+      });
+    } finally {
+      setOrderActionId(null);
+    }
+  };
+
+  const handleCancelOrder = async (order: WebOrder) => {
+    setOrderActionId(order.id);
+    setOrderBanner(null);
+    try {
+      await siroApiFetch(`/api/siro/web-orders/${encodeURIComponent(order.id)}/cancel`, {
+        method: 'POST',
+      });
+      setConfirmingOrderId(null);
+      setOrderBanner({
+        type: 'ok',
+        text: `Pedido ${order.orderNumber} cancelado sin descontar stock ni cupón.`,
+      });
+      await loadOrders();
+    } catch (e: any) {
+      setOrderBanner({
+        type: 'error',
+        text: e?.message || 'No se pudo cancelar el pedido.',
+      });
+    } finally {
+      setOrderActionId(null);
+    }
+  };
+
+  const pendingOrdersCount = orders.filter((o) => o.status === 'pendiente').length;
+  const visibleOrders =
+    orderFilter === 'todos' ? orders : orders.filter((o) => o.status === orderFilter);
 
   const handleSyncRefresh = async () => {
     setSyncing(true);
@@ -192,6 +319,207 @@ export default function SiroCatalogApiView({ embedded = false }: SiroCatalogApiV
             <span>Opcional: define <code className="font-mono font-semibold">SIRO_CATALOG_API_KEY</code> en el servidor</span>
           </div>
         </div>
+      </div>
+
+      {/* Pedidos WhatsApp / Web — confirmación manual antes de descontar stock */}
+      <div className={`bg-white border border-slate-200 ${embedded ? 'rounded-xl p-4' : 'rounded-2xl p-5'} space-y-3`}>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShoppingBag size={18} className="text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-950 flex items-center gap-2">
+                <span>Pedidos WhatsApp / Web</span>
+                {pendingOrdersCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                    {pendingOrdersCount} pendiente{pendingOrdersCount === 1 ? '' : 's'}
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Los pedidos enviados desde la web llegan aquí como <strong>pendientes</strong> sin bajar el stock ni gastar el cupón. Solo se descuenta cuando confirmas la venta.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={ordersLoading}
+            onClick={() => void loadOrders()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer disabled:opacity-50 self-start sm:self-auto"
+          >
+            <RefreshCw size={12} className={ordersLoading ? 'animate-spin' : ''} />
+            <span>Actualizar</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            { id: 'pendiente', label: `Pendientes (${orders.filter((o) => o.status === 'pendiente').length})` },
+            { id: 'confirmado', label: `Confirmados (${orders.filter((o) => o.status === 'confirmado').length})` },
+            { id: 'cancelado', label: `Cancelados (${orders.filter((o) => o.status === 'cancelado').length})` },
+            { id: 'todos', label: `Todos (${orders.length})` },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setOrderFilter(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                orderFilter === tab.id
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {orderBanner && (
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+              orderBanner.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {orderBanner.type === 'ok' ? (
+              <CheckCircle2 size={14} className="shrink-0" />
+            ) : (
+              <AlertTriangle size={14} className="shrink-0" />
+            )}
+            <span>{orderBanner.text}</span>
+          </div>
+        )}
+
+        {ordersLoading && orders.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            Cargando pedidos web y de WhatsApp...
+          </div>
+        ) : visibleOrders.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            No hay pedidos en la categoría seleccionada.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {visibleOrders.map((order) => {
+              const busy = orderActionId === order.id;
+              const askConfirm = confirmingOrderId === order.id;
+              return (
+                <div
+                  key={order.id}
+                  className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/40 space-y-2.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-slate-950">{order.orderNumber}</span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[10px] font-bold uppercase">
+                          {order.channel === 'whatsapp' ? 'WhatsApp' : 'Web'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                            order.status === 'confirmado'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : order.status === 'cancelado'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {order.status}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-700">
+                        <span className="font-semibold">{order.customerName}</span>
+                        {order.customerPhone ? ` · ${order.customerPhone}` : ''}
+                        {' · '}
+                        <span className="text-slate-500">{new Date(order.createdAt).toLocaleString()}</span>
+                      </div>
+                      {order.customerNotes && (
+                        <div className="text-[11px] text-slate-500">Nota: {order.customerNotes}</div>
+                      )}
+                    </div>
+
+                    <div className="text-left sm:text-right shrink-0">
+                      <div className="text-sm font-bold font-mono text-slate-950">
+                        ${Number(order.total || 0).toFixed(2)}
+                      </div>
+                      {order.promoCode && (
+                        <div className="text-[11px] font-mono text-emerald-700">
+                          Cupón: {order.maskedCode || order.promoCode}
+                          {order.discountAmount > 0 ? ` (-$${Number(order.discountAmount).toFixed(2)})` : ''}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-200 pt-2 space-y-1">
+                    {(order.items || []).map((it, idx) => (
+                      <div key={`${it.productId}-${idx}`} className="flex items-center justify-between text-xs text-slate-700">
+                        <span className="truncate pr-2">
+                          <span className="font-mono font-semibold">{it.quantity}×</span> {it.name}
+                          {it.code ? <span className="text-slate-400 font-mono text-[11px]"> ({it.code})</span> : null}
+                        </span>
+                        <span className="font-mono text-slate-600 shrink-0">
+                          ${Number(it.lineTotal || it.unitPrice * it.quantity || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {order.status === 'pendiente' && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-2.5">
+                      {askConfirm ? (
+                        <>
+                          <span className="text-[11px] text-amber-800 font-medium mr-auto">
+                            ¿Confirmar venta y descontar stock ahora?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setConfirmingOrderId(null)}
+                            className="px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg text-slate-600 hover:bg-white cursor-pointer disabled:opacity-50"
+                          >
+                            Volver
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleConfirmOrder(order)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={13} />
+                            <span>{busy ? 'Confirmando...' : 'Sí, descontar stock'}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleCancelOrder(order)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle size={13} />
+                            <span>{busy ? 'Cancelando...' : 'Cancelar pedido'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setConfirmingOrderId(order.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={13} />
+                            <span>Confirmar venta</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Validador rápido de códigos / cupones SIRO CLUB conectado a la web */}

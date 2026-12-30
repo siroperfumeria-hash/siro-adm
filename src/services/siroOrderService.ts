@@ -446,24 +446,14 @@ export async function createAtomicWebOrder(
         let subtotal = 0;
         const resolvedItems: WebOrderResolvedItem[] = [];
         const stockUpdates: Record<string, number> = {};
-        const lockedProducts: Array<{
-          row: any;
-          reqItem: WebOrderItemInput;
-          prevStock: number;
-          newStock: number;
-          unitPrice: number;
-          unitCost: number;
-          lineTotal: number;
-        }> = [];
 
-        // 1) Read & lock products and compute exact subtotal WITHOUT mutating stock yet
+        // 1) Validate products & current availability WITHOUT deducting stock
         for (const reqItem of items) {
           const prodRes = await client.query(
-            `SELECT id, source_id, codigo, nombre, marca, precio_venta, costo_unitario, stock_actual, bodega, extra_json
+            `SELECT id, source_id, codigo, nombre, marca, precio_venta, stock_actual, extra_json
              FROM public.productos
              WHERE source_id = $1 OR id::TEXT = $1 OR UPPER(TRIM(codigo)) = UPPER(TRIM($1))
-             LIMIT 1
-             FOR UPDATE`,
+             LIMIT 1`,
             [reqItem.id]
           );
           if (!prodRes.rows || prodRes.rows.length === 0) {
@@ -478,117 +468,10 @@ export async function createAtomicWebOrder(
             throw new Error(`Stock insuficiente para "${row.nombre}" (disponible: ${prevStock}).`);
           }
           const unitPrice = roundMoney(Number(row.precio_venta || 0));
-          const unitCost = roundMoney(Number(row.costo_unitario || 0));
           const lineTotal = roundMoney(unitPrice * reqItem.quantity);
-          const newStock = roundMoney(prevStock - reqItem.quantity);
           subtotal = roundMoney(subtotal + lineTotal);
-          lockedProducts.push({ row, reqItem, prevStock, newStock, unitPrice, unitCost, lineTotal });
-        }
-
-        // 2) Validate & lock SIRO CLUB promo code BEFORE modifying any stock or inventory logs
-        const baseShipping = computeShipping(subtotal);
-        let shipping = baseShipping;
-        let discountPercent = 0;
-        let discountAmount = 0;
-        let total = roundMoney(subtotal + shipping);
-        let prizeId: string | undefined;
-        let prizeName: string | undefined;
-        let maskedCodeVal: string | undefined;
-        let tarjeta: ReturnType<typeof buildOrderCardCompat> | undefined;
-        let lockedCodeRow: any = null;
-        let mappedCode: SiroClubCode | null = null;
-
-        if (normalizedPromo) {
-          if (!isValidSiroCodeFormat(normalizedPromo)) {
-            throw new Error('Formato de código inválido. Debe ser SIRO-XXXX-XXXX.');
-          }
-          const codeRes = await client.query(
-            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 LIMIT 1 FOR UPDATE`,
-            [normalizedPromo]
-          );
-          if (!codeRes.rows || codeRes.rows.length === 0) {
-            throw new Error('Código SIRO CLUB no encontrado.');
-          }
-          lockedCodeRow = codeRes.rows[0];
-          mappedCode = mapPgClubCode(lockedCodeRow);
-          const check = validatePromoCodeForCheckout(mappedCode, normalizedPromo, subtotal, baseShipping);
-          if (!check.ok) {
-            if (check.status === 'VENCIDO' && lockedCodeRow.status !== 'VENCIDO') {
-              await client.query(`UPDATE public.siro_club_codes SET status = 'VENCIDO' WHERE id = $1`, [
-                lockedCodeRow.id,
-              ]);
-              await client.query('COMMIT');
-              throw new Error(check.error);
-            }
-            throw new Error(check.error);
-          }
-
-          discountPercent = check.discountPercent;
-          discountAmount = check.discountAmount;
-          shipping = check.shipping;
-          total = check.total;
-          prizeId = mappedCode.prizeId;
-          prizeName = mappedCode.prizeName;
-          maskedCodeVal = check.maskedCode;
-        }
-
-        // 3) All validations passed — apply stock deductions & inventory movements atomically
-        for (const item of lockedProducts) {
-          const { row, reqItem, prevStock, newStock, unitPrice, unitCost, lineTotal } = item;
-          await client.query(
-            `UPDATE public.productos
-             SET
-               stock_actual = $1,
-               estado_producto = CASE
-                 WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                   THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
-                 WHEN $1::numeric <= 0
-                   THEN 'agotado'
-                 ELSE 'activo'
-               END,
-               updated_at = NOW(),
-               extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
-                 'stock', $1::numeric,
-                 'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                 'productStatus', CASE
-                   WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
-                     THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
-                   WHEN $1::numeric <= 0
-                     THEN 'agotado'
-                   ELSE 'activo'
-                 END
-               )
-             WHERE id = $2`,
-            [newStock, row.id]
-          );
-
-          const movId = `mov_web_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
-          await client.query(
-            `INSERT INTO public.movimientos_inventario
-              (source_id, producto_id, producto_codigo, producto_nombre, tipo, cantidad, stock_anterior, stock_nuevo, costo_unitario, total, concepto, referencia, bodega_nombre, usuario, fecha)
-             VALUES ($1,$2,$3,$4,'SALIDA_WEB',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-            [
-              movId,
-              row.id,
-              row.codigo || '',
-              row.nombre || '',
-              reqItem.quantity,
-              prevStock,
-              newStock,
-              unitCost,
-              roundMoney(unitCost * reqItem.quantity),
-              `Pedido ${channel === 'whatsapp' ? 'WhatsApp' : 'Web'} (${customerName})`,
-              orderNumber,
-              row.bodega || null,
-              'CATALOGO_WEB',
-              nowIso,
-            ]
-          );
 
           const canonicalId = String(row.source_id || row.id);
-          stockUpdates[reqItem.id] = newStock;
-          stockUpdates[canonicalId] = newStock;
-
           resolvedItems.push({
             productId: canonicalId,
             code: String(row.codigo || ''),
@@ -598,61 +481,57 @@ export async function createAtomicWebOrder(
             unitPrice,
             lineTotal,
             previousStock: prevStock,
-            newStock,
+            newStock: prevStock,
           });
         }
 
-        // 4) Redeem the validated SIRO CLUB code atomically
-        if (lockedCodeRow && mappedCode) {
-          const prevHistory = Array.isArray(lockedCodeRow.history_json) ? lockedCodeRow.history_json : [];
-          const nextHistory = [
-            ...prevHistory,
-            {
-              at: nowIso,
-              action: 'UTILIZADO',
-              actor: channel === 'whatsapp' ? 'PEDIDO_WHATSAPP' : 'PEDIDO_WEB',
-              orderRef: orderNumber,
-              details: `Canjeado en pedido ${orderNumber} (${customerName})`,
-            },
-          ];
+        // 2) Validate SIRO CLUB promo code WITHOUT burning/redeeming it yet
+        const baseShipping = computeShipping(subtotal);
+        let shipping = baseShipping;
+        let discountPercent = 0;
+        let discountAmount = 0;
+        let total = roundMoney(subtotal + shipping);
+        let prizeId: string | undefined;
+        let prizeName: string | undefined;
+        let maskedCodeVal: string | undefined;
+        let tarjeta: ReturnType<typeof buildOrderCardCompat> | undefined;
 
-          await client.query(
-            `UPDATE public.siro_club_codes
-             SET status = 'UTILIZADO',
-                 discount_amount = $1,
-                 redeemed_at = $2,
-                 order_ref = $3,
-                 history_json = $4::jsonb
-             WHERE id = $5`,
-            [discountAmount, nowIso, orderNumber, JSON.stringify(nextHistory), lockedCodeRow.id]
+        if (normalizedPromo) {
+          if (!isValidSiroCodeFormat(normalizedPromo)) {
+            throw new Error('Formato de código inválido. Debe ser SIRO-XXXX-XXXX.');
+          }
+          const codeRes = await client.query(
+            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 LIMIT 1`,
+            [normalizedPromo]
           );
+          if (!codeRes.rows || codeRes.rows.length === 0) {
+            throw new Error('Código SIRO CLUB no encontrado.');
+          }
+          const codeRow = codeRes.rows[0];
+          const mappedCode = mapPgClubCode(codeRow);
+          const check = validatePromoCodeForCheckout(mappedCode, normalizedPromo, subtotal, baseShipping);
+          if (!check.ok) {
+            if (check.status === 'VENCIDO' && codeRow.status !== 'VENCIDO') {
+              await client.query(`UPDATE public.siro_club_codes SET status = 'VENCIDO' WHERE id = $1`, [
+                codeRow.id,
+              ]);
+              await client.query('COMMIT');
+              throw new Error(check.error);
+            }
+            throw new Error(check.error);
+          }
 
-          const actId = `sact_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
-          await client.query(
-            `INSERT INTO public.siro_club_activations
-              (source_id, code_id, code, action, prize_id, prize_name, discount_percent, order_ref, ip_address, actor, details, created_at)
-             VALUES ($1,$2,$3,'CANJEADO',$4,$5,$6,$7,$8,$9,$10,$11)`,
-            [
-              actId,
-              mappedCode.id,
-              normalizedPromo,
-              prizeId || null,
-              prizeName || null,
-              discountPercent,
-              orderNumber,
-              params.ipAddress || null,
-              channel === 'whatsapp' ? 'PEDIDO_WHATSAPP' : 'PEDIDO_WEB',
-              `Descuento aplicado: ${discountAmount.toFixed(2)}`,
-              nowIso,
-            ]
-          );
-
-          tarjeta = buildOrderCardCompat(
-            { ...mappedCode, status: 'UTILIZADO', discountAmount, redeemedAt: nowIso },
-            'UTILIZADO'
-          );
+          discountPercent = check.discountPercent || 0;
+          discountAmount = check.discountAmount || 0;
+          shipping = check.shipping ?? baseShipping;
+          total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
+          prizeId = mappedCode.prizeId;
+          prizeName = mappedCode.prizeName;
+          maskedCodeVal = check.maskedCode;
+          tarjeta = buildOrderCardCompat(mappedCode, 'RECLAMADO');
         }
 
+        // 3) Save order strictly as 'pendiente' (stock & coupon are only applied upon manual confirmation)
         await client.query(
           `INSERT INTO public.siro_web_orders
             (source_id, order_number, channel, status, customer_name, customer_phone, customer_notes,
@@ -713,13 +592,12 @@ export async function createAtomicWebOrder(
       }
     }
 
-    // Local JSON dev fallback (serialized via localOrderMutex)
+    // Local JSON dev fallback (does NOT deduct stock or redeem coupon until manual confirmation)
     const products = (await store.getCollection('productos')) as Product[];
     const codes = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
     let subtotal = 0;
     const resolvedItems: WebOrderResolvedItem[] = [];
     const stockUpdates: Record<string, number> = {};
-    const productUpdates: Product[] = [];
 
     for (const reqItem of items) {
       const prod = products.find(
@@ -739,12 +617,8 @@ export async function createAtomicWebOrder(
       }
       const unitPrice = roundMoney(Number(prod.price || 0));
       const lineTotal = roundMoney(unitPrice * reqItem.quantity);
-      const newStock = roundMoney(prevStock - reqItem.quantity);
       subtotal = roundMoney(subtotal + lineTotal);
 
-      stockUpdates[reqItem.id] = newStock;
-      stockUpdates[String(prod.id)] = newStock;
-      productUpdates.push({ ...prod, stock: newStock, updatedAt: nowIso });
       resolvedItems.push({
         productId: String(prod.id),
         code: String(prod.code || ''),
@@ -754,7 +628,7 @@ export async function createAtomicWebOrder(
         unitPrice,
         lineTotal,
         previousStock: prevStock,
-        newStock,
+        newStock: prevStock,
       });
     }
 
@@ -766,11 +640,10 @@ export async function createAtomicWebOrder(
     let prizeId: string | undefined;
     let prizeName: string | undefined;
     let maskedCodeVal: string | undefined;
-    let foundCode: SiroClubCode | null = null;
     let tarjeta: ReturnType<typeof buildOrderCardCompat> | undefined;
 
     if (normalizedPromo) {
-      foundCode = codes.find((c) => normalizeSiroCode(c.code) === normalizedPromo) || null;
+      const foundCode = codes.find((c) => normalizeSiroCode(c.code) === normalizedPromo) || null;
       const check = validatePromoCodeForCheckout(foundCode, normalizedPromo, subtotal, baseShipping);
       if (!check.ok) {
         if (foundCode && check.status === 'VENCIDO' && foundCode.status !== 'VENCIDO') {
@@ -778,62 +651,14 @@ export async function createAtomicWebOrder(
         }
         throw new Error(check.error);
       }
-      discountPercent = check.discountPercent;
-      discountAmount = check.discountAmount;
-      shipping = check.shipping;
-      total = check.total;
+      discountPercent = check.discountPercent || 0;
+      discountAmount = check.discountAmount || 0;
+      shipping = check.shipping ?? baseShipping;
+      total = check.total ?? roundMoney(Math.max(0, subtotal - discountAmount) + shipping);
       prizeId = foundCode!.prizeId;
       prizeName = foundCode!.prizeName;
       maskedCodeVal = check.maskedCode;
-      tarjeta = buildOrderCardCompat(
-        { ...foundCode!, status: 'UTILIZADO', discountAmount, redeemedAt: nowIso },
-        'UTILIZADO'
-      );
-    }
-
-    for (const updatedProd of productUpdates) {
-      await store.setDoc('productos', updatedProd.id, updatedProd, false);
-    }
-
-    if (foundCode) {
-      const updatedCode: SiroClubCode = {
-        ...foundCode,
-        status: 'UTILIZADO',
-        discountAmount,
-        redeemedAt: nowIso,
-        orderRef: orderNumber,
-        history: [
-          ...(Array.isArray(foundCode.history) ? foundCode.history : []),
-          {
-            at: nowIso,
-            action: 'UTILIZADO',
-            actor: channel === 'whatsapp' ? 'PEDIDO_WHATSAPP' : 'PEDIDO_WEB',
-            orderRef: orderNumber,
-            details: `Canjeado en pedido ${orderNumber} (${customerName})`,
-          },
-        ],
-      };
-      await store.setDoc('siro_club_codes', foundCode.id, updatedCode, false);
-      const actId = `sact_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
-      await store.setDoc(
-        'siro_club_activations',
-        actId,
-        {
-          id: actId,
-          codeId: foundCode.id,
-          code: normalizedPromo,
-          action: 'CANJEADO',
-          prizeId,
-          prizeName,
-          discountPercent,
-          orderRef: orderNumber,
-          ipAddress: params.ipAddress,
-          actor: channel === 'whatsapp' ? 'PEDIDO_WHATSAPP' : 'PEDIDO_WEB',
-          details: `Descuento aplicado: ${discountAmount.toFixed(2)}`,
-          createdAt: nowIso,
-        },
-        false
-      );
+      tarjeta = buildOrderCardCompat(foundCode!, 'RECLAMADO');
     }
 
     const order: SiroWebOrderRecord = {
@@ -860,6 +685,476 @@ export async function createAtomicWebOrder(
     };
     await store.setDoc('siro_web_orders', orderId, order, false);
     return { ...order, ...(tarjeta ? { tarjeta } : {}) };
+  });
+}
+
+export async function confirmWebOrder(
+  store: SiroClubStoreAdapter,
+  orderId: string,
+  actorEmail = 'ADMIN',
+  ipAddress?: string
+): Promise<SiroWebOrderRecord> {
+  return withOrderLock(async () => {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) throw new Error('Identificador de pedido inválido.');
+    const nowIso = new Date().toISOString();
+    const actor = sanitizePlainText(actorEmail || 'ADMIN', 120).trim() || 'ADMIN';
+
+    const pool: Pool | null = store.getPool?.() || null;
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+
+        const ordRes = await client.query(
+          `SELECT * FROM public.siro_web_orders
+           WHERE source_id = $1 OR id::TEXT = $1 OR order_number = $1
+           LIMIT 1
+           FOR UPDATE`,
+          [cleanId]
+        );
+        if (!ordRes.rows || ordRes.rows.length === 0) {
+          throw new Error('Pedido web/WhatsApp no encontrado.');
+        }
+        const ordRow = ordRes.rows[0];
+        const currentStatus = String(ordRow.status || 'pendiente').trim().toLowerCase();
+        if (currentStatus === 'confirmado') {
+          throw new Error(`El pedido ${ordRow.order_number} ya fue confirmado anteriormente.`);
+        }
+        if (currentStatus === 'cancelado') {
+          throw new Error(`El pedido ${ordRow.order_number} está cancelado y no se puede confirmar.`);
+        }
+
+        const rawItems: WebOrderResolvedItem[] = Array.isArray(ordRow.items_json) ? ordRow.items_json : [];
+        if (rawItems.length === 0) {
+          throw new Error('El pedido no contiene productos válidos.');
+        }
+
+        const lockedProducts: Array<{
+          row: any;
+          item: WebOrderResolvedItem;
+          prevStock: number;
+          newStock: number;
+          unitCost: number;
+        }> = [];
+
+        // 1) Re-check and lock current stock for every item
+        for (const item of rawItems) {
+          const prodKey = String(item.productId || item.code || '').trim();
+          const qty = Math.floor(Number(item.quantity));
+          if (!prodKey || !Number.isFinite(qty) || qty <= 0) continue;
+
+          const prodRes = await client.query(
+            `SELECT id, source_id, codigo, nombre, marca, precio_venta, costo_unitario, stock_actual, bodega, extra_json
+             FROM public.productos
+             WHERE source_id = $1 OR id::TEXT = $1 OR ($2 <> '' AND UPPER(TRIM(codigo)) = UPPER(TRIM($2)))
+             LIMIT 1
+             FOR UPDATE`,
+            [prodKey, String(item.code || '').trim()]
+          );
+          if (!prodRes.rows || prodRes.rows.length === 0) {
+            throw new Error(`El producto "${item.name || prodKey}" ya no existe en inventario.`);
+          }
+          const row = prodRes.rows[0];
+          const prevStock = Math.max(0, Number(row.stock_actual || 0));
+          if (qty > prevStock) {
+            throw new Error(
+              `Stock insuficiente para confirmar "${row.nombre}" (requiere ${qty}, disponible: ${prevStock}).`
+            );
+          }
+          lockedProducts.push({
+            row,
+            item: { ...item, quantity: qty },
+            prevStock,
+            newStock: roundMoney(prevStock - qty),
+            unitCost: roundMoney(Number(row.costo_unitario || 0)),
+          });
+        }
+
+        // 2) Re-check and lock SIRO CLUB coupon if the order includes one
+        const normalizedPromo = ordRow.promo_code ? normalizeSiroCode(String(ordRow.promo_code)) : '';
+        let lockedCodeRow: any = null;
+        let mappedCode: SiroClubCode | null = null;
+        const subtotal = Number(ordRow.subtotal || 0);
+        const shipping = Number(ordRow.shipping || 0);
+        const discountAmount = Number(ordRow.discount_amount || 0);
+        const discountPercent = Number(ordRow.discount_percent || 0);
+
+        if (normalizedPromo) {
+          const codeRes = await client.query(
+            `SELECT * FROM public.siro_club_codes WHERE UPPER(TRIM(code)) = $1 LIMIT 1 FOR UPDATE`,
+            [normalizedPromo]
+          );
+          if (!codeRes.rows || codeRes.rows.length === 0) {
+            throw new Error(`El código SIRO CLUB ${normalizedPromo} ya no existe.`);
+          }
+          lockedCodeRow = codeRes.rows[0];
+          mappedCode = mapPgClubCode(lockedCodeRow);
+          const check = validatePromoCodeForCheckout(mappedCode, normalizedPromo, subtotal, shipping);
+          if (!check.ok) {
+            throw new Error(check.error || 'El código SIRO CLUB ya no es válido.');
+          }
+        }
+
+        // 3) Apply stock deductions + inventory movements atomically
+        const updatedItems: WebOrderResolvedItem[] = [];
+        const stockUpdates: Record<string, number> = {};
+        const orderNumber = String(ordRow.order_number);
+        const channel: 'whatsapp' | 'web' = ordRow.channel === 'web' ? 'web' : 'whatsapp';
+        const customerName = String(ordRow.customer_name || 'Cliente Web');
+
+        for (const entry of lockedProducts) {
+          const { row, item, prevStock, newStock, unitCost } = entry;
+          await client.query(
+            `UPDATE public.productos
+             SET
+               stock_actual = $1,
+               estado_producto = CASE
+                 WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                   THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                 WHEN $1::numeric <= 0
+                   THEN 'agotado'
+                 ELSE 'activo'
+               END,
+               updated_at = NOW(),
+               extra_json = COALESCE(extra_json, '{}'::jsonb) || jsonb_build_object(
+                 'stock', $1::numeric,
+                 'updatedAt', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                 'productStatus', CASE
+                   WHEN LOWER(TRIM(COALESCE(estado_producto, extra_json->>'productStatus', ''))) IN ('archivado', 'borrador')
+                     THEN COALESCE(NULLIF(TRIM(estado_producto), ''), extra_json->>'productStatus')
+                   WHEN $1::numeric <= 0
+                     THEN 'agotado'
+                   ELSE 'activo'
+                 END
+               )
+             WHERE id = $2`,
+            [newStock, row.id]
+          );
+
+          const movId = `mov_web_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
+          await client.query(
+            `INSERT INTO public.movimientos_inventario
+              (source_id, producto_id, producto_codigo, producto_nombre, tipo, cantidad, stock_anterior, stock_nuevo, costo_unitario, total, concepto, referencia, bodega_nombre, usuario, fecha)
+             VALUES ($1,$2,$3,$4,'SALIDA_WEB',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            [
+              movId,
+              row.id,
+              row.codigo || '',
+              row.nombre || '',
+              item.quantity,
+              prevStock,
+              newStock,
+              unitCost,
+              roundMoney(unitCost * item.quantity),
+              `Venta confirmada ${channel === 'whatsapp' ? 'WhatsApp' : 'Web'} (${customerName})`,
+              orderNumber,
+              row.bodega || null,
+              actor,
+              nowIso,
+            ]
+          );
+
+          const canonicalId = String(row.source_id || row.id);
+          stockUpdates[canonicalId] = newStock;
+          updatedItems.push({
+            ...item,
+            productId: canonicalId,
+            code: String(row.codigo || item.code || ''),
+            name: String(row.nombre || item.name || ''),
+            brand: String(row.marca || item.brand || 'SIRO'),
+            previousStock: prevStock,
+            newStock,
+          });
+        }
+
+        // 4) Mark SIRO CLUB coupon as UTILIZADO now that the sale is confirmed
+        if (lockedCodeRow && mappedCode) {
+          const prevHistory = Array.isArray(lockedCodeRow.history_json) ? lockedCodeRow.history_json : [];
+          const nextHistory = [
+            ...prevHistory,
+            {
+              at: nowIso,
+              action: 'UTILIZADO',
+              actor,
+              orderRef: orderNumber,
+              details: `Canjeado al confirmar pedido ${orderNumber} (${customerName})`,
+            },
+          ];
+          await client.query(
+            `UPDATE public.siro_club_codes
+             SET status = 'UTILIZADO',
+                 discount_amount = $1,
+                 redeemed_at = $2,
+                 order_ref = $3,
+                 history_json = $4::jsonb
+             WHERE id = $5`,
+            [discountAmount, nowIso, orderNumber, JSON.stringify(nextHistory), lockedCodeRow.id]
+          );
+
+          const actId = `sact_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
+          await client.query(
+            `INSERT INTO public.siro_club_activations
+              (source_id, code_id, code, action, prize_id, prize_name, discount_percent, order_ref, ip_address, actor, details, created_at)
+             VALUES ($1,$2,$3,'CANJEADO',$4,$5,$6,$7,$8,$9,$10,$11)`,
+            [
+              actId,
+              mappedCode.id,
+              normalizedPromo,
+              ordRow.prize_id || null,
+              ordRow.prize_name || null,
+              discountPercent,
+              orderNumber,
+              ipAddress || null,
+              actor,
+              `Descuento confirmado: ${discountAmount.toFixed(2)}`,
+              nowIso,
+            ]
+          );
+        }
+
+        await client.query(
+          `UPDATE public.siro_web_orders
+           SET status = 'confirmado',
+               items_json = $1::jsonb,
+               stock_updates_json = $2::jsonb,
+               updated_at = $3
+           WHERE id = $4`,
+          [JSON.stringify(updatedItems), JSON.stringify(stockUpdates), nowIso, ordRow.id]
+        );
+
+        await client.query('COMMIT');
+        return {
+          id: String(ordRow.source_id || ordRow.id),
+          orderNumber,
+          channel,
+          status: 'confirmado',
+          customerName,
+          customerPhone: ordRow.customer_phone || undefined,
+          customerNotes: ordRow.customer_notes || undefined,
+          items: updatedItems,
+          subtotal,
+          shipping,
+          promoCode: normalizedPromo || undefined,
+          maskedCode: ordRow.masked_code || undefined,
+          prizeId: ordRow.prize_id || undefined,
+          prizeName: ordRow.prize_name || undefined,
+          discountPercent,
+          discountAmount,
+          total: Number(ordRow.total || 0),
+          stockUpdates,
+          createdAt: ordRow.created_at ? new Date(ordRow.created_at).toISOString() : nowIso,
+          updatedAt: nowIso,
+        };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    // Local JSON dev fallback
+    const allOrders = (await store.getCollection('siro_web_orders')) as SiroWebOrderRecord[];
+    const order = allOrders.find((o) => o.id === cleanId || o.orderNumber === cleanId);
+    if (!order) throw new Error('Pedido web/WhatsApp no encontrado.');
+    if (order.status === 'confirmado') {
+      throw new Error(`El pedido ${order.orderNumber} ya fue confirmado anteriormente.`);
+    }
+    if (order.status === 'cancelado') {
+      throw new Error(`El pedido ${order.orderNumber} está cancelado y no se puede confirmar.`);
+    }
+
+    const products = (await store.getCollection('productos')) as Product[];
+    const codes = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
+    const productUpdates: Product[] = [];
+    const updatedItems: WebOrderResolvedItem[] = [];
+    const stockUpdates: Record<string, number> = {};
+
+    for (const item of order.items || []) {
+      const prod = products.find(
+        (p) =>
+          String(p.id) === String(item.productId) ||
+          (item.code && String(p.code || '').toUpperCase() === String(item.code).toUpperCase())
+      );
+      if (!prod) {
+        throw new Error(`El producto "${item.name || item.productId}" ya no existe en inventario.`);
+      }
+      const prevStock = Math.max(0, Number(prod.stock || 0));
+      if (item.quantity > prevStock) {
+        throw new Error(
+          `Stock insuficiente para confirmar "${prod.name}" (requiere ${item.quantity}, disponible: ${prevStock}).`
+        );
+      }
+      const newStock = roundMoney(prevStock - item.quantity);
+      stockUpdates[String(prod.id)] = newStock;
+      productUpdates.push({
+        ...prod,
+        stock: newStock,
+        productStatus:
+          prod.productStatus === 'archivado' || prod.productStatus === 'borrador'
+            ? prod.productStatus
+            : newStock <= 0
+            ? 'agotado'
+            : 'activo',
+        updatedAt: nowIso,
+      });
+      updatedItems.push({ ...item, previousStock: prevStock, newStock });
+    }
+
+    let foundCode: SiroClubCode | null = null;
+    if (order.promoCode) {
+      const normalizedPromo = normalizeSiroCode(order.promoCode);
+      foundCode = codes.find((c) => normalizeSiroCode(c.code) === normalizedPromo) || null;
+      const check = validatePromoCodeForCheckout(foundCode, normalizedPromo, order.subtotal, order.shipping);
+      if (!check.ok) {
+        throw new Error(check.error || 'El código SIRO CLUB ya no es válido.');
+      }
+    }
+
+    for (const updatedProd of productUpdates) {
+      await store.setDoc('productos', updatedProd.id, updatedProd, false);
+    }
+
+    if (foundCode) {
+      const updatedCode: SiroClubCode = {
+        ...foundCode,
+        status: 'UTILIZADO',
+        discountAmount: order.discountAmount,
+        redeemedAt: nowIso,
+        orderRef: order.orderNumber,
+        history: [
+          ...(Array.isArray(foundCode.history) ? foundCode.history : []),
+          {
+            at: nowIso,
+            action: 'UTILIZADO',
+            actor,
+            orderRef: order.orderNumber,
+            details: `Canjeado al confirmar pedido ${order.orderNumber} (${order.customerName})`,
+          },
+        ],
+      };
+      await store.setDoc('siro_club_codes', foundCode.id, updatedCode, false);
+      const actId = `sact_${Date.now()}_${generateSiroCodeSegment(4).toLowerCase()}`;
+      await store.setDoc(
+        'siro_club_activations',
+        actId,
+        {
+          id: actId,
+          codeId: foundCode.id,
+          code: normalizeSiroCode(order.promoCode || foundCode.code),
+          action: 'CANJEADO',
+          prizeId: order.prizeId,
+          prizeName: order.prizeName,
+          discountPercent: order.discountPercent,
+          orderRef: order.orderNumber,
+          ipAddress,
+          actor,
+          details: `Descuento confirmado: ${Number(order.discountAmount || 0).toFixed(2)}`,
+          createdAt: nowIso,
+        },
+        false
+      );
+    }
+
+    const updatedOrder: SiroWebOrderRecord = {
+      ...order,
+      status: 'confirmado',
+      items: updatedItems,
+      stockUpdates,
+      updatedAt: nowIso,
+    };
+    await store.setDoc('siro_web_orders', order.id, updatedOrder, false);
+    return updatedOrder;
+  });
+}
+
+export async function cancelWebOrder(
+  store: SiroClubStoreAdapter,
+  orderId: string
+): Promise<SiroWebOrderRecord> {
+  return withOrderLock(async () => {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) throw new Error('Identificador de pedido inválido.');
+    const nowIso = new Date().toISOString();
+
+    const pool: Pool | null = store.getPool?.() || null;
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const ordRes = await client.query(
+          `SELECT * FROM public.siro_web_orders
+           WHERE source_id = $1 OR id::TEXT = $1 OR order_number = $1
+           LIMIT 1
+           FOR UPDATE`,
+          [cleanId]
+        );
+        if (!ordRes.rows || ordRes.rows.length === 0) {
+          throw new Error('Pedido web/WhatsApp no encontrado.');
+        }
+        const ordRow = ordRes.rows[0];
+        const currentStatus = String(ordRow.status || 'pendiente').trim().toLowerCase();
+        if (currentStatus === 'confirmado') {
+          throw new Error(`El pedido ${ordRow.order_number} ya fue confirmado y descontó stock. Usa devoluciones si deseas revertirlo.`);
+        }
+        if (currentStatus === 'cancelado') {
+          throw new Error(`El pedido ${ordRow.order_number} ya está cancelado.`);
+        }
+        await client.query(
+          `UPDATE public.siro_web_orders
+           SET status = 'cancelado',
+               updated_at = $1
+           WHERE id = $2`,
+          [nowIso, ordRow.id]
+        );
+        await client.query('COMMIT');
+        return {
+          id: String(ordRow.source_id || ordRow.id),
+          orderNumber: String(ordRow.order_number),
+          channel: (ordRow.channel === 'web' ? 'web' : 'whatsapp') as 'whatsapp' | 'web',
+          status: 'cancelado',
+          customerName: String(ordRow.customer_name || 'Cliente Web'),
+          customerPhone: ordRow.customer_phone || undefined,
+          customerNotes: ordRow.customer_notes || undefined,
+          items: Array.isArray(ordRow.items_json) ? ordRow.items_json : [],
+          subtotal: Number(ordRow.subtotal || 0),
+          shipping: Number(ordRow.shipping || 0),
+          promoCode: ordRow.promo_code || undefined,
+          maskedCode: ordRow.masked_code || undefined,
+          prizeId: ordRow.prize_id || undefined,
+          prizeName: ordRow.prize_name || undefined,
+          discountPercent: Number(ordRow.discount_percent || 0),
+          discountAmount: Number(ordRow.discount_amount || 0),
+          total: Number(ordRow.total || 0),
+          stockUpdates: ordRow.stock_updates_json && typeof ordRow.stock_updates_json === 'object' ? ordRow.stock_updates_json : {},
+          createdAt: ordRow.created_at ? new Date(ordRow.created_at).toISOString() : nowIso,
+          updatedAt: nowIso,
+        };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    const allOrders = (await store.getCollection('siro_web_orders')) as SiroWebOrderRecord[];
+    const order = allOrders.find((o) => o.id === cleanId || o.orderNumber === cleanId);
+    if (!order) throw new Error('Pedido web/WhatsApp no encontrado.');
+    if (order.status === 'confirmado') {
+      throw new Error(`El pedido ${order.orderNumber} ya fue confirmado y descontó stock. Usa devoluciones si deseas revertirlo.`);
+    }
+    if (order.status === 'cancelado') {
+      throw new Error(`El pedido ${order.orderNumber} ya está cancelado.`);
+    }
+    const updatedOrder: SiroWebOrderRecord = {
+      ...order,
+      status: 'cancelado',
+      updatedAt: nowIso,
+    };
+    await store.setDoc('siro_web_orders', order.id, updatedOrder, false);
+    return updatedOrder;
   });
 }
 

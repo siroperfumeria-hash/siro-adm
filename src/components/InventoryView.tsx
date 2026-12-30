@@ -2494,7 +2494,7 @@ export default function InventoryView({
               title="Sincronización con la página web, vistas Supabase y validación de códigos/cupones"
             >
               <Globe size={14} />
-              <span>Web y Cupones</span>
+              <span>Pedidos Web y Cupones</span>
             </button>
           </div>
 

@@ -731,6 +731,95 @@ async function runLiveApiAndWsTests() {
         refreshViews.includes('catalogo_siro_club_premios'),
       'POST /api/siro/catalog/sync-refresh verifica las 5 vistas públicas y limpia caché'
     );
+
+    // -----------------------------------------------------------------------
+    // Pedidos WhatsApp / Web: NO descuentan stock al enviarse; solo al confirmar
+    // -----------------------------------------------------------------------
+    const waProdRes = await fetch(`${baseUrl}/api/siro/products`, {
+      method: 'POST',
+      headers: authJsonHeaders,
+      body: JSON.stringify({
+        name: 'SIRO WhatsApp Control 100ml',
+        brand: 'SIRO',
+        category: 'Perfumería',
+        price: 150,
+        cost: 60,
+        stock: 5,
+        minStock: 1,
+        catalogStatus: 'publicado',
+      }),
+    });
+    const waProd = await waProdRes.json();
+
+    const waOrder1Res = await fetch(`${baseUrl}/api/catalog/v1/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'whatsapp',
+        customerName: 'Cliente Prueba Cancelar',
+        items: [{ id: waProd.id, quantity: 2 }],
+      }),
+    });
+    const waOrder1 = await waOrder1Res.json();
+    const afterWa1ListRes = await fetch(`${baseUrl}/api/siro/products`, { headers: { Cookie: cookieHeader } });
+    const afterWa1List = await afterWa1ListRes.json();
+    const stockAfterOrder1 = Number(
+      (afterWa1List?.products || []).find((p: any) => p.id === waProd.id)?.stock ?? -1
+    );
+    assert(
+      waOrder1Res.status === 201 &&
+        waOrder1?.status === 'pendiente' &&
+        waOrder1?.stockDeducted === false &&
+        stockAfterOrder1 === 5,
+      'POST /api/catalog/v1/orders (WhatsApp) registra pendiente SIN descontar stock'
+    );
+
+    const cancelRes = await fetch(`${baseUrl}/api/siro/web-orders/${encodeURIComponent(waOrder1.orderId)}/cancel`, {
+      method: 'POST',
+      headers: authJsonHeaders,
+    });
+    const cancelData = await cancelRes.json();
+    const afterCancelListRes = await fetch(`${baseUrl}/api/siro/products`, { headers: { Cookie: cookieHeader } });
+    const afterCancelList = await afterCancelListRes.json();
+    const stockAfterCancel = Number(
+      (afterCancelList?.products || []).find((p: any) => p.id === waProd.id)?.stock ?? -1
+    );
+    assert(
+      cancelRes.status === 200 && cancelData?.order?.status === 'cancelado' && stockAfterCancel === 5,
+      'POST /api/siro/web-orders/:id/cancel cancela pedido sin modificar stock'
+    );
+
+    const waOrder2Res = await fetch(`${baseUrl}/api/catalog/v1/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'whatsapp',
+        customerName: 'Cliente Prueba Confirmar',
+        items: [{ id: waProd.id, quantity: 2 }],
+      }),
+    });
+    const waOrder2 = await waOrder2Res.json();
+    const confirmRes = await fetch(`${baseUrl}/api/siro/web-orders/${encodeURIComponent(waOrder2.orderId)}/confirm`, {
+      method: 'POST',
+      headers: authJsonHeaders,
+    });
+    const confirmData = await confirmRes.json();
+    const afterConfirmListRes = await fetch(`${baseUrl}/api/siro/products`, { headers: { Cookie: cookieHeader } });
+    const afterConfirmList = await afterConfirmListRes.json();
+    const stockAfterConfirm = Number(
+      (afterConfirmList?.products || []).find((p: any) => p.id === waProd.id)?.stock ?? -1
+    );
+    const doubleConfirmRes = await fetch(
+      `${baseUrl}/api/siro/web-orders/${encodeURIComponent(waOrder2.orderId)}/confirm`,
+      { method: 'POST', headers: authJsonHeaders }
+    );
+    assert(
+      confirmRes.status === 200 &&
+        confirmData?.order?.status === 'confirmado' &&
+        stockAfterConfirm === 3 &&
+        doubleConfirmRes.status === 400,
+      'POST /api/siro/web-orders/:id/confirm descuenta stock una sola vez y bloquea doble confirmación'
+    );
   } finally {
     if (child.pid) {
       try {
