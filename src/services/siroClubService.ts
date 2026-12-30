@@ -215,6 +215,137 @@ export async function generateClubCodes(
   });
 }
 
+export interface DeleteClubCodeBatchResult {
+  batchId: string;
+  totalInBatch: number;
+  deletedCount: number;
+  skippedRedeemedCount: number;
+  deletedCodes: string[];
+}
+
+export async function deleteClubCodeBatch(
+  store: SiroClubStoreAdapter,
+  params: {
+    batchId: string;
+    includeRedeemed?: boolean;
+    actor: string;
+  }
+): Promise<DeleteClubCodeBatchResult> {
+  const batchId = String(params.batchId || '').trim();
+  if (!batchId || batchId.length > 160) {
+    const err = new Error('Identificador de lote inválido.') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+  const includeRedeemed = Boolean(params.includeRedeemed);
+
+  return withClubLock(async () => {
+    const pool = store.getPool?.();
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const foundRes = await client.query(
+          `SELECT id, source_id, code, status
+           FROM public.siro_club_codes
+           WHERE batch_id = $1
+           FOR UPDATE`,
+          [batchId]
+        );
+        if (foundRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          const err = new Error(`No se encontraron códigos para el lote ${batchId}.`) as Error & { statusCode?: number };
+          err.statusCode = 404;
+          throw err;
+        }
+
+        const toDeleteRows = includeRedeemed
+          ? foundRes.rows
+          : foundRes.rows.filter((r) => String(r.status || '').toUpperCase() !== 'UTILIZADO');
+        const skippedRedeemedCount = foundRes.rows.length - toDeleteRows.length;
+
+        if (toDeleteRows.length === 0) {
+          await client.query('ROLLBACK');
+          const err = new Error(
+            'Todos los códigos de este lote ya fueron canjeados. Marca la opción para incluir códigos canjeados si deseas eliminarlo.'
+          ) as Error & { statusCode?: number };
+          err.statusCode = 409;
+          throw err;
+        }
+
+        const deleteIds = toDeleteRows.map((r) => Number(r.id));
+        const deletedCodes = toDeleteRows.map((r) => normalizeSiroCode(r.code));
+
+        await client.query(
+          `DELETE FROM public.siro_club_activations
+           WHERE code = ANY($1::text[])`,
+          [deletedCodes]
+        );
+        await client.query(
+          `DELETE FROM public.siro_club_codes
+           WHERE id = ANY($1::int[])`,
+          [deleteIds]
+        );
+        await client.query('COMMIT');
+
+        return {
+          batchId,
+          totalInBatch: foundRes.rows.length,
+          deletedCount: deletedCodes.length,
+          skippedRedeemedCount,
+          deletedCodes,
+        };
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    }
+
+    const existing = (await store.getCollection('siro_club_codes')) as SiroClubCode[];
+    const inBatch = existing.filter((c) => String(c.batchId || '').trim() === batchId);
+    if (inBatch.length === 0) {
+      const err = new Error(`No se encontraron códigos para el lote ${batchId}.`) as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const toDelete = includeRedeemed
+      ? inBatch
+      : inBatch.filter((c) => String(c.status || '').toUpperCase() !== 'UTILIZADO');
+    const skippedRedeemedCount = inBatch.length - toDelete.length;
+
+    if (toDelete.length === 0) {
+      const err = new Error(
+        'Todos los códigos de este lote ya fueron canjeados. Marca la opción para incluir códigos canjeados si deseas eliminarlo.'
+      ) as Error & { statusCode?: number };
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const deletedCodeSet = new Set(toDelete.map((c) => normalizeSiroCode(c.code)));
+    for (const doc of toDelete) {
+      await store.deleteDoc('siro_club_codes', doc.id);
+    }
+
+    const activations = (await store.getCollection('siro_club_activations')) as SiroClubActivation[];
+    for (const act of activations || []) {
+      if (deletedCodeSet.has(normalizeSiroCode(act.code))) {
+        await store.deleteDoc('siro_club_activations', act.id);
+      }
+    }
+
+    return {
+      batchId,
+      totalInBatch: inBatch.length,
+      deletedCount: toDelete.length,
+      skippedRedeemedCount,
+      deletedCodes: Array.from(deletedCodeSet),
+    };
+  });
+}
+
 function mapPgRowToSiroClubCode(row: any, nowIso: string): SiroClubCode {
   return {
     id: String(row.source_id || row.id),

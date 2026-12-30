@@ -29,6 +29,7 @@ import {
 import {
   computeEffectiveCodeStatus,
   computeSiroClubStats,
+  deleteClubCodeBatch,
   executeAtomicRedeem,
   executeAtomicSpin,
   exportCodesToCsv,
@@ -2712,6 +2713,56 @@ export function createSiroRouter(deps: SiroRouterDeps): Router {
         res.status(201).json(result);
       } catch (e: any) {
         res.status(400).json({ error: e?.message || 'Error generando códigos SIRO CLUB' });
+      }
+    }
+  );
+
+  router.delete(
+    '/siro/club/batches/:batchId',
+    requireAuth,
+    requireRoleOrFunction(['ADMINISTRADOR'], ['siro_club.codigos', 'siro_club.premios']),
+    async (req: AuthRequest, res) => {
+      try {
+        const batchId = decodeURIComponent(String(req.params.batchId || '')).trim();
+        const includeRedeemed =
+          String(req.query.includeRedeemed || '').toLowerCase() === 'true' ||
+          Boolean(req.body?.includeRedeemed);
+
+        const result = await deleteClubCodeBatch(storeAdapter, {
+          batchId,
+          includeRedeemed,
+          actor: req.user?.email || 'ADMIN',
+        });
+
+        await deps.recordAudit({
+          usuario: req.user?.email || 'ADMIN',
+          rol: req.user?.role,
+          accion: 'ELIMINAR_LOTE_CODIGOS_SIRO_CLUB',
+          modulo: 'SIRO_CLUB',
+          tabla: 'siro_club_codes',
+          registroId: result.batchId,
+          detalle: {
+            batchId: result.batchId,
+            deletedCount: result.deletedCount,
+            skippedRedeemedCount: result.skippedRedeemedCount,
+            totalInBatch: result.totalInBatch,
+            includeRedeemed,
+          },
+        });
+        emitRealtime('siro_club', 'batch_deleted', result.batchId, req.user?.email, `Lote ${result.batchId} (${result.deletedCount})`);
+        res.json({
+          ok: true,
+          batchId: result.batchId,
+          totalInBatch: result.totalInBatch,
+          deletedCount: result.deletedCount,
+          skippedRedeemedCount: result.skippedRedeemedCount,
+        });
+      } catch (e: any) {
+        const code = Number(e?.statusCode);
+        if (code === 400 || code === 404 || code === 409) {
+          return res.status(code).json({ error: e?.message });
+        }
+        res.status(500).json({ error: safeServerErrorMessage(e, 'Error eliminando lote de códigos SIRO CLUB') });
       }
     }
   );

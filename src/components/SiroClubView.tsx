@@ -94,6 +94,19 @@ export default function SiroClubView() {
   const [deactivateTarget, setDeactivateTarget] = useState<SiroClubCode | null>(null);
   const [deactivateReason, setDeactivateReason] = useState('');
 
+  // Batch deletion modal
+  const [deleteBatchTarget, setDeleteBatchTarget] = useState<{
+    batchId: string;
+    total: number;
+    redeemed: number;
+    available: number;
+    channel: string;
+    notes?: string;
+    issuedAt?: string;
+  } | null>(null);
+  const [includeRedeemedInBatchDelete, setIncludeRedeemedInBatchDelete] = useState(false);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+
   // Prize modal & delete confirm
   const [prizeModalOpen, setPrizeModalOpen] = useState(false);
   const [editingPrize, setEditingPrize] = useState<SiroClubPrize | null>(null);
@@ -177,6 +190,49 @@ export default function SiroClubView() {
     });
   }, [codes, statusFilter, searchQuery]);
 
+  const codeBatches = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        batchId: string;
+        total: number;
+        available: number;
+        claimed: number;
+        redeemed: number;
+        channel: string;
+        notes?: string;
+        issuedAt?: string;
+      }
+    >();
+    for (const c of codes) {
+      const bid = String(c.batchId || '').trim();
+      if (!bid) continue;
+      let entry = map.get(bid);
+      if (!entry) {
+        entry = {
+          batchId: bid,
+          total: 0,
+          available: 0,
+          claimed: 0,
+          redeemed: 0,
+          channel: c.channel || 'TIENDA_FISICA',
+          notes: c.notes,
+          issuedAt: c.issuedAt,
+        };
+        map.set(bid, entry);
+      }
+      entry.total += 1;
+      if (c.status === 'DISPONIBLE' || c.status === 'HABILITADO') entry.available += 1;
+      else if (c.status === 'RECLAMADO') entry.claimed += 1;
+      else if (c.status === 'UTILIZADO') entry.redeemed += 1;
+      if (!entry.notes && c.notes) entry.notes = c.notes;
+      if (c.issuedAt && (!entry.issuedAt || c.issuedAt > entry.issuedAt)) entry.issuedAt = c.issuedAt;
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => Date.parse(b.issuedAt || '') - Date.parse(a.issuedAt || '')
+    );
+  }, [codes]);
+
   const activePrizes = useMemo(() => prizes.filter((p) => p.status === 'ACTIVO'), [prizes]);
 
   const probTotal = useMemo(() => {
@@ -255,6 +311,42 @@ export default function SiroClubView() {
       await loadAll();
     } catch (e: any) {
       setBanner({ type: 'error', text: e?.message || 'Error desactivando código.' });
+    }
+  };
+
+  const handleConfirmDeleteBatch = async () => {
+    if (!deleteBatchTarget || deletingBatch) return;
+    setDeletingBatch(true);
+    setBanner(null);
+    try {
+      const qs = includeRedeemedInBatchDelete ? '?includeRedeemed=true' : '';
+      const res = await siroApiFetch<{
+        ok: boolean;
+        batchId: string;
+        deletedCount: number;
+        skippedRedeemedCount: number;
+      }>(`/api/siro/club/batches/${encodeURIComponent(deleteBatchTarget.batchId)}${qs}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ includeRedeemed: includeRedeemedInBatchDelete }),
+      });
+      if (searchQuery.trim().toUpperCase() === deleteBatchTarget.batchId.toUpperCase()) {
+        setSearchQuery('');
+      }
+      const extra =
+        res.skippedRedeemedCount > 0
+          ? ` (${res.skippedRedeemedCount} código(s) canjeado(s) se conservaron).`
+          : '.';
+      setBanner({
+        type: 'ok',
+        text: `Se eliminaron ${res.deletedCount} código(s) del lote ${res.batchId}${extra}`,
+      });
+      setDeleteBatchTarget(null);
+      setIncludeRedeemedInBatchDelete(false);
+      await loadAll();
+    } catch (e: any) {
+      setBanner({ type: 'error', text: e?.message || 'Error eliminando lote de códigos.' });
+    } finally {
+      setDeletingBatch(false);
     }
   };
 
@@ -644,6 +736,93 @@ export default function SiroClubView() {
                 </div>
               </div>
             </form>
+          )}
+
+          {/* Batches Panel */}
+          {codeBatches.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-950">Lotes generados</h2>
+                  <p className="text-xs text-slate-500">
+                    Filtra o elimina un lote completo de códigos SIRO CLUB.
+                  </p>
+                </div>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  {codeBatches.length} {codeBatches.length === 1 ? 'lote' : 'lotes'}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {codeBatches.map((b) => (
+                  <div
+                    key={b.batchId}
+                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-slate-950">{b.batchId}</span>
+                        {b.notes && (
+                          <span className="text-slate-700 font-medium truncate">· {b.notes}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                        <span>{b.channel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {b.issuedAt ? b.issuedAt.slice(0, 10) : '—'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-slate-700">
+                          {b.total} total
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums text-emerald-700">
+                          {b.available} disp.
+                        </span>
+                        {b.claimed > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums text-sky-700">
+                              {b.claimed} recl.
+                            </span>
+                          </>
+                        )}
+                        {b.redeemed > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums text-slate-600">
+                              {b.redeemed} canj.
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery(b.batchId)}
+                        className="px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                      >
+                        Ver códigos
+                      </button>
+                      {canManageCodes && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIncludeRedeemedInBatchDelete(false);
+                            setDeleteBatchTarget(b);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold border border-rose-200 bg-rose-50 text-rose-700 rounded-lg hover:bg-rose-100 cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 size={13} />
+                          <span>Eliminar lote</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Filter & Table */}
@@ -1315,6 +1494,82 @@ export default function SiroClubView() {
                 className="px-4 py-2 text-xs font-semibold bg-rose-600 text-white rounded-xl hover:bg-rose-700 cursor-pointer"
               >
                 Desactivar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirmar eliminación de lote */}
+      {deleteBatchTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-950">
+                  Eliminar lote de códigos
+                </h3>
+                <p className="text-xs font-mono text-slate-600 mt-0.5">
+                  {deleteBatchTarget.batchId}
+                  {deleteBatchTarget.notes ? ` · ${deleteBatchTarget.notes}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingBatch}
+                onClick={() => setDeleteBatchTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 cursor-pointer disabled:opacity-40"
+                aria-label="Cerrar modal"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Esta acción eliminará permanentemente{' '}
+              <span className="font-semibold text-slate-950">
+                {includeRedeemedInBatchDelete
+                  ? deleteBatchTarget.total
+                  : deleteBatchTarget.total - deleteBatchTarget.redeemed}
+              </span>{' '}
+              de los {deleteBatchTarget.total} código(s) del lote y su historial de activaciones.
+            </p>
+
+            {deleteBatchTarget.redeemed > 0 && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeRedeemedInBatchDelete}
+                  onChange={(e) => setIncludeRedeemedInBatchDelete(e.target.checked)}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <span>
+                  Incluir también los <strong>{deleteBatchTarget.redeemed}</strong> código(s) ya canjeados
+                  (útil si este lote fue solo de pruebas).
+                </span>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingBatch}
+                onClick={() => setDeleteBatchTarget(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-200 rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  deletingBatch ||
+                  (!includeRedeemedInBatchDelete &&
+                    deleteBatchTarget.total - deleteBatchTarget.redeemed <= 0)
+                }
+                onClick={() => void handleConfirmDeleteBatch()}
+                className="px-4 py-2 text-xs font-semibold bg-rose-600 text-white rounded-xl hover:bg-rose-700 cursor-pointer disabled:opacity-50"
+              >
+                {deletingBatch ? 'Eliminando...' : 'Eliminar lote'}
               </button>
             </div>
           </div>
